@@ -1,0 +1,9 @@
+bareoffice
+Copyright 2026 hamr0
+
+This product includes software developed by hamr0
+(https://github.com/hamr0/bareoffice).
+
+Portions are copied and adapted from sibling projects by the same author,
+each marked with a `borrowed-from:` header:
+fwdloop (https://github.com/hamr0/fwdloop), Apache License 2.0.

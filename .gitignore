@@ -1,0 +1,8 @@
+node_modules/
+*.log
+.env
+/types/
+
+# Agent / IDE / tooling scratch: ignore every dot-directory, re-admit what ships.
+.*/
+!.github/
