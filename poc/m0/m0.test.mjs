@@ -66,8 +66,22 @@ function editInPlace(src, pick) {
   const zb = readZip(before); const za = readZip(after);
   const rpr = (xml, p) => xml.slice(p.start, p.end).match(/<w:rPr>[\s\S]*?<\/w:rPr>/g) ?? [];
   const pNew = paragraphs(docXml(file))[i];
+  // Per run: characters outside the changed span [lo, hi) must still sit in their own run.
+  const oldRuns = paras[i].segs.filter((s) => s.kind === 't');
+  const newRuns = pNew.segs.filter((s) => s.kind === 't');
+  let lo = 0; while (lo < oldText.length && lo < newText.length && oldText[lo] === newText[lo]) lo += 1;
+  let suf = 0; while (suf < oldText.length - lo && suf < newText.length - lo && oldText.at(-1 - suf) === newText.at(-1 - suf)) suf += 1;
+  const hi = oldText.length - suf;
+  const ownership = oldRuns.length === newRuns.length ? oldRuns.map((o, k) => {
+    const keepL = oldText.slice(o.a, Math.max(o.a, Math.min(o.b, lo)));
+    const keepR = oldText.slice(Math.min(o.b, Math.max(o.a, hi)), o.b);
+    const t = newRuns[k].text;
+    return t.startsWith(keepL) && t.length >= keepL.length + keepR.length && t.endsWith(keepR)
+      ? t.slice(keepL.length, t.length - keepR.length) : null;
+  }) : null;
   return {
-    dir, file, newText, oldText,
+    dir, file, newText, oldText, oldRunCount: oldRuns.length, ownership, repl: newText.slice(lo, newText.length - suf),
+    runTexts: newRuns.map((r) => r.text),
     sameNames: JSON.stringify(zb.entries.map((e) => e.name)) === JSON.stringify(za.entries.map((e) => e.name)),
     otherEntriesIdentical: zb.entries.filter((e) => e.name !== 'word/document.xml')
       .every((e) => Buffer.compare(e.local, za.entries.find((x) => x.name === e.name).local) === 0),
@@ -91,6 +105,10 @@ for (const [name, src, pick] of [
     assert.ok(r.otherEntriesIdentical, 'another entry local record changed');
     assert.ok(r.otherCentralIdentical, 'another entry central record changed');
     assert.ok(r.rprSame, 'run formatting (<w:rPr>) sequence changed');
+    assert.ok(r.oldRunCount >= 2, 'the edited paragraph must have several runs');
+    assert.ok(r.ownership, 'run count changed, or text outside the changed span moved to another run');
+    assert.equal(r.ownership.join(''), r.repl, 'the new characters are not exactly the changed span');
+    assert.equal(r.runTexts.join(''), r.newText);
     assert.deepEqual(r.verified, { ok: true, problems: [] });
     assert.ok(r.txt.includes(r.newText), 'LibreOffice text output lacks the new sentence');
     assert.ok(!r.txt.includes(r.oldText) || r.oldText === r.newText, 'old sentence still present');
@@ -150,6 +168,9 @@ for (const [name, src] of [['fixture', () => path.join(FX, 'fixture.docx')], ...
     table.push({ file: name, paragraphs: noop.before, noop_changes: noop.outside.changes.length, oneword_changes: one.outside.changes.length, edited_word_logged: hit.length });
     console.log(`TABLE ${JSON.stringify(table.at(-1))}`);
     assert.ok(hit.length >= 1, 'the edited word is not in any logged change');
+    // Upper bounds: "one clean change" must not be satisfiable by logging hundreds.
+    assert.ok(noop.outside.changes.length <= 2, `a plain re-save logged ${noop.outside.changes.length} changes`);
+    assert.ok(one.outside.changes.length <= noop.outside.changes.length + 1, `one word logged ${one.outside.changes.length} changes, re-save alone ${noop.outside.changes.length}`);
     if (name === 'fixture') {
       assert.equal(noop.outside.changes.length, 0);
       assert.equal(one.outside.changes.length, 1);
@@ -265,4 +286,31 @@ test('outside diff: deleted, inserted and edited paragraphs keep the right IDs',
   assert.ok(!again.ids.some((x) => x.id === ids[3]), 'deleted chunk still has an ID');
   assert.equal(again.ids.find((x) => x.id === ids[10]).h, sha('edited ten'));
   assert.equal(ids.filter((id) => again.ids.some((x) => x.id === id)).length, ids.length - 1);
+});
+
+test('outside diff: a delete near the top and an insert near the bottom are exactly 2 changes', () => {
+  const { file } = sandbox(path.join(FX, 'fixture.docx'));
+  const doc = bo.open(file, 'agent:t');
+  const ids = doc.ids.map((x) => x.id);
+  const z = readZip(fs.readFileSync(file));
+  let xml = entryData(z.entries.find((e) => e.name === 'word/document.xml')).toString('utf8');
+  const ps = paragraphs(xml);
+  const gone = ps[2].text;
+  xml = xml.slice(0, ps[28].end) + '<w:p><w:r><w:t>sneaked in low</w:t></w:r></w:p>' + xml.slice(ps[28].end);
+  xml = xml.slice(0, ps[2].start) + xml.slice(ps[2].end);
+  fs.writeFileSync(file, replaceEntry(z, 'word/document.xml', Buffer.from(xml)));
+  const again = bo.open(file, 'agent:t');
+  const out = JSON.parse(fs.readFileSync(logPath(file), 'utf8').trim().split('\n').at(-2));
+  assert.equal(out.op, 'outside');
+  assert.equal(out.changes.length, 2, `expected delete + insert only, got ${out.changes.length}`);
+  const del = out.changes.find((c) => c.after === null);
+  const ins = out.changes.find((c) => c.before === null);
+  assert.equal(del.chunk, ids[2]);
+  assert.equal(del.before, `sha256:${sha(gone)}`);
+  assert.equal(ins.after, `sha256:${sha('sneaked in low')}`);
+  const kept = ids.filter((id) => again.ids.some((x) => x.id === id));
+  assert.equal(kept.length, ids.length - 1, 'every other paragraph keeps its ID');
+  assert.deepEqual(kept, ids.filter((_, k) => k !== 2), 'surviving IDs keep their order');
+  assert.equal(again.ids.length, ids.length);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });

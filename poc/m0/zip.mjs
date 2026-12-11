@@ -30,6 +30,7 @@ export function readZip(buf) {
     const extraLen = buf.readUInt16LE(off + 30);
     const commentLen = buf.readUInt16LE(off + 32);
     const end = off + 46 + nameLen + extraLen + commentLen;
+    if (buf.readUInt32LE(off + 20) === 0xffffffff || buf.readUInt32LE(off + 24) === 0xffffffff || buf.readUInt32LE(off + 42) === 0xffffffff) throw new Error('zip64 not supported');
     entries.push({
       name: buf.toString('utf8', off + 46, off + 46 + nameLen),
       flags: buf.readUInt16LE(off + 8),

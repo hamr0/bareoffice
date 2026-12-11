@@ -59,6 +59,8 @@ export function checkCite(c, text) {
 function privateKey() {
   const kp = path.join(home(), 'key');
   if (!fs.existsSync(kp)) {
+    // A used store (it has paths.json) must never mint a new key: that would overwrite key.pub and orphan every signed line.
+    if (fs.existsSync(path.join(home(), 'paths.json'))) throw new Error('signing key missing from an existing store: restore it, do not regenerate');
     fs.mkdirSync(home(), { recursive: true });
     const k = generateKeyPairSync('ed25519');
     fs.writeFileSync(kp, k.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
@@ -169,6 +171,7 @@ export function open(file, actor) {
   const real = fs.realpathSync(file);
   const buf = fs.readFileSync(real);
   const { paras, hs } = loadDocx(buf);
+  privateKey(); // after parsing (a bad file creates nothing), before any write (a missing key fails here, not mid-edit)
   const pathsFile = path.join(home(), 'paths.json');
   const map = readJson(pathsFile, {});
   const fresh = !map[real];
@@ -208,6 +211,7 @@ function assertFresh(doc) {
 
 /** op: {op:'replace', chunk, text} | {op:'insert', after|before: chunkId, text} | {op:'delete', chunk} */
 export function edit(doc, op, actor) {
+  privateKey(); // fail before the file is written, not after
   const buf = assertFresh(doc);
   const { zip, xml, paras } = loadDocx(buf);
   const at = (cid) => {
