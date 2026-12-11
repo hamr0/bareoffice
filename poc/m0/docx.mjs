@@ -9,7 +9,8 @@ const decode = (s) => s.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g, 
 const encode = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const P_TAG = /<w:p(?=[\s>/])[^>]*?(\/?)>|<\/w:p>/g;
-const SEG = /<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>|<w:tab(?=[\s/])[^>]*\/>|<w:(?:br|cr)(?=[\s/])[^>]*\/>/g;
+// `<w:t(?:\s[^>]*[^>/])?>` does not match a self-closed `<w:t />` (it would swallow text up to the next </w:t>).
+const SEG = /<w:t(?:\s[^>]*[^>/])?>([\s\S]*?)<\/w:t>|<w:tab(?=[\s/])[^>]*\/>|<w:(?:br|cr)(?=[\s/])[^>]*\/>/g;
 
 /** Every paragraph in document.xml, in order: { start, end, openEnd, leaf, segs, text }. */
 export function paragraphs(xml) {

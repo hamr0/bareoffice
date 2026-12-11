@@ -157,7 +157,7 @@ Speed is measured, not assumed: open, edit and verify times on a 100-page .docx.
 
 ### Result: GO (POC `poc/m0/`, 2026-12-11)
 
-`node --test poc/m0/*.test.mjs` gives 11 pass, 0 fail. The orchestrator re-ran it independently and got the same result.
+`node --test poc/m0/*.test.mjs` gives **28 pass, 0 fail** after the hardening round: 11 go/no-go tests plus 17 refusal and crash tests. The orchestrator re-ran it independently and got the same result.
 
 1. **Edit in place: pass**, on a python-docx fixture and on a real Word-made file (a 14-run paragraph). Every other zip part is byte-identical, the runs' formatting is unchanged, and LibreOffice opens the file with the new text. **Not checked: opening in Word** (Word isn't installed).
 2. **Outside edit: pass.** On a clean round trip the change count is exactly 1. On real files, **LibreOffice itself adds 0 or 1 changes of its own** when it re-saves: it dropped one empty paragraph in one file and trimmed a trailing space in another. Those are real content changes, so they are logged honestly. The rule is "a handful, not hundreds", not "exactly one".
@@ -172,7 +172,27 @@ Speed is measured, not assumed: open, edit and verify times on a 100-page .docx.
 3. **Tamper: pass.** It catches a flipped byte, a deleted line, a line signed with another key, and swapped IDs in `ids.json`.
 4. **IDs survive: pass.** A paragraph keeps its ID when one is inserted above it (its address moves from `p:17` to `p:18`). `history` shows each before → after in order.
 
-**Can-fail proofs:** breaking the per-chunk hashing turns test 2 red (it then reports every paragraph). Assigning IDs by position turns test 4 red. Skipping the signature check turns test 3 red. Test 1 had no mutation run.
+**Can-fail proofs:** every go/no-go test has been broken on purpose and seen to go red.
+- Test 1 goes red when every zip entry is recompressed, and when all runs collapse into one.
+- Test 2 goes red, and only test 2, when the diff is made positional. When every paragraph is logged as changed, the old test 2 passed 4 of 5 files; the hardened one fails all 5.
+- Test 3 goes red when the signature check is skipped.
+- Test 4 goes red when IDs are assigned by position.
+
+**Test 2 is now bounded on every file:** a plain re-save may log at most 2 changes, and a one-word edit at most 1 more than that.
+
+**Refusals, all tested.** Each refusal leaves the file and the whole store byte-identical:
+- an edit or cite after the file changed on disk
+- not a zip, truncated, a bad crc, corrupted deflate
+- zip bombs, both an honest and a lying declared size
+- encrypted entries and zip64
+- text boxes, tabs-only paragraphs, tabs or newlines in new text
+- deleting a section break or the last paragraph in a table cell
+- unknown chunk IDs, and a missing signing key
+
+**Bugs the new tests found, now fixed:**
+- `<w:t />` swallowed the text next to it.
+- A missing key was silently re-made, orphaning every signed line.
+- Zip64 was refused only by accident.
 
 **Speed** on a 1500-paragraph doc (197 pages, 127 KB), three runs:
 
@@ -185,10 +205,9 @@ Speed is measured, not assumed: open, edit and verify times on a 100-page .docx.
 | cite | 41–53 ms |
 
 **Known gaps, carried into Module 0's real build:**
-- A spaced self-closed `<w:t />` isn't handled.
 - Re-encoding a touched run turns numeric entities (`&#...;`) into the literal characters.
-- The fix for paragraphs that hold only tabs has no regression test.
-- The order of writes (file, then log, then `ids.json`) has no crash test yet (Q9).
+- The table-cell delete guard looks back only 2000 characters. A very large `<w:tcPr>` would defeat it.
+- A crash after the file is written but before the log is appended jams the doc (Q9).
 
 ---
 
@@ -255,5 +274,8 @@ Each copied file gets a `borrowed-from:` header, like fwdloop's files do. We tak
 - **Q5 — How to write to Tessera.** Tessera is a Go library, and its standard (C2SP tlog-tiles) only covers *reading* a log. Writing to one means running a small Go server ("personality"). Decide in Module 6 whether bareoffice ships one or only documents one.
 - ~~Q6 — Who is the actor?~~ Settled: D20. Still open for later: one signing key per agent, instead of one per machine.
 - ~~Q8 — xlsx: what "as displayed" means.~~ Settled: D21. Input that shaped it: fwd's reading (raw is safer than rendered, dates need rendering) and bareguard 0.44.0's probe (the `clean` form reads with no change to bareguard; it refuses `15%`, exponent form, bracket negatives, date serials and datetimes).
-- **Q9 — `ids.json` is a mutable "latest".** fwd's lesson says records are write-once. `ids.json` is a cache covered by the root, so tampering is caught, but a crash between writing the file and writing the log could leave it stale. Module 0 checks the order of writes; the fix may be to rebuild it from the log.
+- **Q9 — `ids.json` is a mutable "latest".** fwd's lesson says records are write-once. `ids.json` is a cache covered by the root, so tampering is caught, but a crash between writing the file and writing the log could leave it stale. **Measured in the POC:**
+- If the crash comes after the file is written but before `ids.json`, the next `open` heals itself: one `outside` line, IDs kept, `verify` clean.
+- If the crash comes after the file and `ids.json` are written but before the log line, nothing is lost (`verify` flags it), but the doc is **jammed**: `open` refuses, because that same mismatch is also the sign of a tampered `ids.json`.
+- Fix in the real build: write the log line **first** (intent, then apply), or add an explicit operator `repair` command. Decide when building Module 0.
 - **Q7 — Name of the npm package.** `bareoffice` was free on npm on 2026-12-11 (`npm view bareoffice` gave a 404). It is only claimed once we publish.
