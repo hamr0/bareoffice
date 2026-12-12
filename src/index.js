@@ -52,9 +52,14 @@ function readLines(ledger) {
 /**
  * Open a docx: assign IDs on first sight, log an `outside` line if the file changed behind our back, then log `open`.
  * The IDs are never cached: they are the ledger replayed (first line's list, then every line's changes).
+ * @when Start here: every read, edit and cite goes through the handle this returns. Open again after any outside change or any "file changed since open" error.
+ * @fails Throws if the actor is bad, the path is outside what guardPath allows (the store itself, a link into it), the file is too large or not a readable docx, or the ledger does not replay to its last root (run verify). A file changed outside bareoffice does not fail: it is logged as an `outside` line.
  * @param {string} file absolute path
  * @param {{actor: string}} opts
  * @returns {Doc}
+ * @example
+ * const doc = open('/home/me/work/report.docx', { actor: 'agent:a' });
+ * doc.ids.length; // the chunks, in order, each { id, h }
  */
 export function open(file, { actor } = /** @type {any} */ ({})) {
   checkActor(actor);
@@ -109,10 +114,15 @@ function assertFresh(/** @type {Doc} */ doc) {
 /**
  * Edit one chunk in place. Write order is intent first: the signed ledger line, then the file (atomic). The line is
  * the intent; if the file never follows, the next open() logs the difference as `outside`.
+ * @when You must change the document: replace, insertAfter, insertBefore or delete one chunk, found by its ID. Only the touched paragraph's XML changes.
+ * @fails Throws on a bad actor, a macro-enabled file, an unknown chunk, an unknown op, an edit that changes nothing, or a file changed since open (open it again). If the file cannot be written after the ledger line, it throws and asks you to open again. A refusal changes neither the file nor the ledger.
  * @param {Doc} doc
  * @param {Op} op
  * @param {{actor: string}} opts
  * @returns {void}
+ * @example
+ * const [hit] = find(doc, 'net 30 days');
+ * edit(doc, { op: 'replace', chunk: hit.chunk, text: 'Payment is due within 14 days.' }, { actor: 'agent:a' });
  */
 export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
   checkActor(actor);
@@ -245,8 +255,13 @@ export function checkCite(c) {
  * Replay the ledger and check it against the file. Reads only; never throws on a damaged document, it reports.
  * A blanked or removed `text` entry is redaction, not tampering: it is listed in `redacted`, and `ok` stays true.
  * A `text` entry that does not hash to its key is tampering.
+ * @when You must know the document and its trail are untouched: before relying on it, after any pause, or when a third party asks. Read only, never changes anything.
+ * @fails Does not throw for a damaged document: it returns ok false and names each problem (broken chain, bad signature, a file changed outside bareoffice, a text entry that was altered). It throws only for a path that is refused. With no ledger it returns ok false, 'no log for this file'.
  * @param {string} file absolute path
  * @returns {{ok: boolean, problems: string[], redacted?: {line: number, hash: string}[]}}
+ * @example
+ * const v = verify('/home/me/work/report.docx');
+ * if (!v.ok) console.log(v.problems);
  */
 export function verify(file) {
   /** @type {string[]} */ const problems = [];
@@ -315,8 +330,13 @@ export function verify(file) {
 
 /**
  * The ledger read back, with before/after texts from its text maps (null when redacted). One chunk, or the whole document.
+ * @when You need to know who changed what and when: the whole timeline of the document, or of one chunk by its ID (the ID survives inserts and deletes).
+ * @fails Throws if the path is refused, there is no ledger for the file ('no log for this file'), or a ledger line is not valid JSON (run verify). A redacted text comes back as null, not an error.
  * @param {string} file absolute path
  * @param {string} [chunkId]
+ * @returns {{seq: number, ts: string, actor: string, op: string, changes: {chunk: string, addr: string, before: string|null, after: string|null, before_text: string|null, after_text: string|null}[]}[]}
+ * @example
+ * for (const e of history('/home/me/work/report.docx', chunkId)) console.log(e.seq, e.actor, e.op, e.changes[0].after_text);
  */
 export function history(file, chunkId) {
   const real = guardPath(file);

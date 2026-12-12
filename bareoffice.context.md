@@ -1,0 +1,72 @@
+# bareoffice - Integration Guide
+
+## What this is
+
+bareoffice is a small headless library for an agent to read and edit a Word document (.docx) and leave a trail it cannot quietly rewrite. A document becomes chunks (paragraphs) with stable IDs. Every open, edit and cite adds one line to a signed, hash-chained ledger kept outside the document. Pure ESM, Node >= 22, zero runtime dependencies. This is Module 0: docx only.
+
+## What bareoffice is and is not
+
+- It is a reader, an in-place editor, a quote prover and a trail: `open`, `find`, `edit`, `cite`, `checkCite`, `verify`, `history`.
+- It is not an office suite: no formatting tools, no rendering, no xlsx/csv/pptx yet. Edits change the text of a paragraph in place; the rest of the file stays byte-identical.
+- It is tamper-evident, not tamper-proof, and not proof against prompt injection (see Threat model).
+
+## Minimal usage
+
+```js
+import { open, find, cite, checkCite, edit, verify } from 'bareoffice';
+
+const actor = { actor: 'agent:a' };            // who is acting; never 'unknown'
+const doc = open('/home/me/work/report.docx', actor);
+const [hit] = find(doc, 'net 30 days');          // { chunk, addr: 'p:12', at: 40 }
+const c = cite(doc, hit.chunk, 'net 30 days', actor);
+checkCite(c);                                    // true, offline, no document needed
+edit(doc, { op: 'replace', chunk: hit.chunk, text: 'Payment is due within 14 days.' }, actor);
+verify('/home/me/work/report.docx');             // { ok: true, problems: [] }
+```
+
+## Configuration
+
+| Setting | Meaning |
+|---|---|
+| `BAREOFFICE_HOME` (env) | The store. Absolute path, default `~/.bareoffice`. Holds `key`, `key.pub` and one `<mirrored doc path>.jsonl` ledger per document. Folders 0700, files 0600. |
+| `{ actor }` | Required on `open`, `edit`, `cite`. A non-empty string other than `unknown` (reserved for `outside` lines). |
+
+## Public API
+
+The full list, with when to use each, signature, how it fails and an example, is `primitives.json` (generated from the JSDoc in `src/index.js`; `npm run build:primitives`).
+
+- `open(file, { actor })` -> `Doc`. Assigns chunk IDs on first sight, logs an `outside` line if the file changed behind bareoffice's back, then logs `open`.
+- `find(doc, text)` -> `[{ chunk, addr, at }]`. Chunks whose text contains `text` (exact, case-sensitive); `at` is the first match's offset in the chunk. Read only: not a ledger line, since `open` already logged the read and `cite` logs what is quoted.
+- `edit(doc, op, { actor })`. `op` is `replace`, `insertAfter`, `insertBefore` (each with `chunk`, `text`) or `delete` (`chunk`). Logged before the file is written.
+- `cite(doc, chunk, quote, { actor })` -> `{ doc_root, chunk, chunk_hash, index, size, proof, text, quote }`. Refuses a quote that is not word for word inside the chunk. The ledger line keeps the quote in its `text` part.
+- `checkCite(citation)` -> boolean. Offline and never throws: the quote is inside `text`, `text` hashes to `chunk_hash`, and `proof` leads to `doc_root`. It proves the quote is in a document whose root is `doc_root`; comparing that root with one you trust (a ledger line, a file you hold) is your job.
+- `verify(file)` -> `{ ok, problems, redacted? }`. Replays the ledger: chain, signatures, roots, and that the file on disk matches. Does not throw on a damaged document.
+- `history(file, chunkId?)` -> the timeline with before/after texts (null when redacted).
+
+## Architecture
+
+One ledger per document. Each line has a `signed` part (seq, prev hash, time, actor, op, changes, roots, file hash; chained and ed25519-signed) and a `text` part (the words, keyed by their hash, not signed). Blanking a text entry is redaction and still verifies; changing one is tampering. The document root is an RFC 6962 Merkle root over `(chunk ID, text hash)` leaves, so it covers the IDs too.
+
+## What's NOT in bareoffice, and why
+
+- No MCP server or CLI yet (Module 1). Agents use the library; the CLI will be for the operator only.
+- No xlsx, csv or pptx (later modules).
+- No guard against an agent's own shell: the path guard covers bareoffice's tools only. The operator must deny `~/.bareoffice/` to the agent's other tools.
+
+## Threat model summary
+
+- Guaranteed: an edit, read or quote that went through bareoffice is in a signed chain; deleting or reordering a middle line, or changing a signed field, is caught by `verify`; a change made outside bareoffice is logged on the next `open` as `outside`, actor `unknown`.
+- Not guaranteed: the newest lines can be cut until a later stamp; whoever holds the key can sign; document text is untrusted data and may carry instructions aimed at the agent. Acting on it is the agent's responsibility.
+
+## Gotchas
+
+- A handle goes stale: after any outside change (or `file changed since open`), call `open` again.
+- `find` and `cite` read the file; a quote must match exactly, including case and spacing.
+- `cite` returns the full chunk text with the proof, so a citation is as private as the paragraph it carries.
+- Macro-enabled files (.docm, VBA parts) are readable, never edited.
+- Files over 128 MiB are refused.
+
+## Constraints
+
+- Node >= 22, ESM, no runtime dependencies.
+- The path of a document must be absolute and must not resolve inside the store.

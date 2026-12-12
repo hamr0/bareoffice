@@ -1,0 +1,68 @@
+{
+  "package": "bareoffice",
+  "primitives": [
+    {
+      "name": "checkCite",
+      "category": "document",
+      "when": "You received a citation and must decide whether to trust the quote, without trusting whoever sent it.",
+      "import": "import { checkCite } from 'bareoffice'",
+      "signature": "checkCite(c: Citation) => boolean",
+      "fails": "Never throws. A malformed, altered or incomplete citation returns false.",
+      "example": "if (!checkCite(c)) throw new Error('quote not proven');"
+    },
+    {
+      "name": "cite",
+      "category": "document",
+      "when": "You are about to rely on or hand on a quote from the document: cite it, and give the result to whoever must check it.",
+      "import": "import { cite } from 'bareoffice'",
+      "signature": "cite(doc: Doc, chunkId: string, quote: string, opts: {actor: string}) => Citation",
+      "fails": "Throws if the actor is bad, the chunk does not exist, the quote is empty or not a string, the quote is not word for word inside that chunk (\"quote is not in that chunk\"), or the file changed since `open`. Nothing is logged when it throws.",
+      "example": "const [hit] = find(doc, 'net 30 days');\nconst c = cite(doc, hit.chunk, 'net 30 days', { actor: 'agent:a' });\ncheckCite(c); // true, offline, with no document"
+    },
+    {
+      "name": "edit",
+      "category": "document",
+      "when": "You must change the document: replace, insertAfter, insertBefore or delete one chunk, found by its ID. Only the touched paragraph's XML changes.",
+      "import": "import { edit } from 'bareoffice'",
+      "signature": "edit(doc: Doc, op: Op, opts: {actor: string}) => void",
+      "fails": "Throws on a bad actor, a macro-enabled file, an unknown chunk, an unknown op, an edit that changes nothing, or a file changed since open (open it again). If the file cannot be written after the ledger line, it throws and asks you to open again. A refusal changes neither the file nor the ledger.",
+      "example": "const [hit] = find(doc, 'net 30 days');\nedit(doc, { op: 'replace', chunk: hit.chunk, text: 'Payment is due within 14 days.' }, { actor: 'agent:a' });"
+    },
+    {
+      "name": "find",
+      "category": "document",
+      "when": "You know the words but not the chunk: search first, then cite the quote from the chunk that holds it.",
+      "import": "import { find } from 'bareoffice'",
+      "signature": "find(doc: Doc, text: string) => {chunk: string, addr: string, at: number}[]",
+      "fails": "Throws if `text` is empty or not a string, or if the file changed since `open` (\"file changed since open\"). No match is an empty array, not an error.",
+      "example": "const [hit] = find(doc, 'net 30 days');\nconst c = cite(doc, hit.chunk, 'net 30 days', { actor: 'agent:a' });"
+    },
+    {
+      "name": "history",
+      "category": "document",
+      "when": "You need to know who changed what and when: the whole timeline of the document, or of one chunk by its ID (the ID survives inserts and deletes).",
+      "import": "import { history } from 'bareoffice'",
+      "signature": "history(file: string, chunkId?: string) => {seq: number, ts: string, actor: string, op: string, changes: {chunk: string, addr: string, before: string|null, after: string|null, before_text: string|null, after_text: string|null}[]}[]",
+      "fails": "Throws if the path is refused, there is no ledger for the file ('no log for this file'), or a ledger line is not valid JSON (run verify). A redacted text comes back as null, not an error.",
+      "example": "for (const e of history('/home/me/work/report.docx', chunkId)) console.log(e.seq, e.actor, e.op, e.changes[0].after_text);"
+    },
+    {
+      "name": "open",
+      "category": "document",
+      "when": "Start here: every read, edit and cite goes through the handle this returns. Open again after any outside change or any \"file changed since open\" error.",
+      "import": "import { open } from 'bareoffice'",
+      "signature": "open(file: string, opts: {actor: string}) => Doc",
+      "fails": "Throws if the actor is bad, the path is outside what guardPath allows (the store itself, a link into it), the file is too large or not a readable docx, or the ledger does not replay to its last root (run verify). A file changed outside bareoffice does not fail: it is logged as an `outside` line.",
+      "example": "const doc = open('/home/me/work/report.docx', { actor: 'agent:a' });\ndoc.ids.length; // the chunks, in order, each { id, h }"
+    },
+    {
+      "name": "verify",
+      "category": "document",
+      "when": "You must know the document and its trail are untouched: before relying on it, after any pause, or when a third party asks. Read only, never changes anything.",
+      "import": "import { verify } from 'bareoffice'",
+      "signature": "verify(file: string) => {ok: boolean, problems: string[], redacted?: {line: number, hash: string}[]}",
+      "fails": "Does not throw for a damaged document: it returns ok false and names each problem (broken chain, bad signature, a file changed outside bareoffice, a text entry that was altered). It throws only for a path that is refused. With no ledger it returns ok false, 'no log for this file'.",
+      "example": "const v = verify('/home/me/work/report.docx');\nif (!v.ok) console.log(v.problems);"
+    }
+  ]
+}

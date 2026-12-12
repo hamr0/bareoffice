@@ -23,6 +23,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "build:primitives": "node scripts/gen-primitives.mjs",
+    "check:primitives": "node scripts/gen-primitives.mjs --check",
     "build:types": "tsc",
     "prepack": "npm run build:types",
     "test": "node --test \"test/*.test.js\""

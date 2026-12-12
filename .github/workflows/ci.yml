@@ -16,5 +16,7 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run typecheck
+      # primitives.json is generated from the JSDoc (D24); the committed file must match.
+      - run: npm run check:primitives
       - run: npm run build:types
       - run: npm test
