@@ -9,12 +9,15 @@
     ".": {
       "types": "./types/index.d.ts",
       "default": "./src/index.js"
-    }
+    },
+    "./primitives.json": "./primitives.json"
   },
   "files": [
     "src",
     "types",
+    "primitives.json",
     "README.md",
+    "bareoffice.context.md",
     "LICENSE",
     "NOTICE"
   ],
