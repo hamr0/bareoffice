@@ -148,7 +148,7 @@ export function appendLine(p, line) {
     ...line.first,
   };
   const sig = `ed25519:${sign(null, Buffer.from(canon(signed)), signingKey()).toString('base64')}`;
-  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
   fs.appendFileSync(p, `${JSON.stringify({ signed, sig, text: line.text })}\n`, { mode: 0o600 });
 }
 

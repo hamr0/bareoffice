@@ -170,6 +170,16 @@ test('files: after open, edit and cite the store holds the key, key.pub and ONE 
   assert.equal(fs.statSync(path.join(home, 'key')).mode & 0o777, 0o600);
 });
 
+test('store folders are 0700 and ledgers 0600 (D26): the home and every mirrored folder under it', () => {
+  const { file, home } = sandbox(fixture('fixture'));
+  bo.open(file, A);
+  const dirs = [home];
+  for (let d = path.dirname(logPath(file)); d !== home; d = path.dirname(d)) dirs.push(d);
+  assert.ok(dirs.length > 2, 'the mirrored path has folders of its own');
+  for (const d of dirs) assert.equal(fs.statSync(d).mode & 0o777, 0o700, d);
+  assert.equal(fs.statSync(logPath(file)).mode & 0o777, 0o600);
+});
+
 test('two documents with the same name in different folders get separate ledgers, named by their mirrored paths', () => {
   const { dir, file } = sandbox(fixture('fixture'));
   const sub = path.join(dir, 'sub');
