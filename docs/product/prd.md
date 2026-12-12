@@ -42,7 +42,7 @@ Neither one leaves a trail you can trust. You can't tell **which cell or paragra
 | D5 | **One Merkle tree**, over each document's chunks. The document's identity is its root, and `cite` proofs come from it. There is **no** second tree over the log: the hash of the log's last line already covers every line before it, so that one hash is what gets stamped. (hamr, 2026-12-11) |
 | D6 | **Tessera is an optional add-on layer, ready to switch on when needed.** It is not in the core. It receives the same last-line hash that OTS stamps, and builds its own Merkle tree on its side, so switching it on never changes an old log. |
 | D7 | **Stable chunk IDs.** IDs are given out the first time a file is opened and kept in the store (`ids.json`). Each Merkle leaf is the hash of a chunk's ID **and** its text, so the root also covers the IDs: editing `ids.json` by hand is caught. bareoffice moves them correctly on its own inserts and deletes. An edit made outside bareoffice is caught by `verify`, and a re-open lines the IDs up again. The file's bytes are never touched for bookkeeping. |
-| D8 | **v1 edits are content only.** For text documents: replace, insert or delete a chunk. For sheets: set a cell, add a row, delete a row. No styling. Edits change the XML in place and never rebuild the file. |
+| D8 | **v1 edits are content only.** For text documents: `replace`, `insertAfter`, `insertBefore` or `delete` a chunk. For sheets: set a cell, add a row, delete a row. No styling. Edits change the XML in place and never rebuild the file. |
 | D9 | **The operator holds the signing key, the agent never does.** It's an ed25519 key from the built-in `node:crypto`, loaded from a path set in an env variable (default `~/.bareoffice/key`). |
 | D10 | **Interfaces: a JS library, a CLI and an MCP server.** There is **no UI**. |
 | D11 | **CSV is in scope**, including big files. The v1 target is up to 1 GB, measured. We borrow nanocell-csv's *ideas* (read a sample from the top, middle slices and bottom; stream the full file only when needed). We copy **no code**: its license (PolyForm Strict) isn't open source. |
@@ -209,6 +209,20 @@ Speed is measured, not assumed: open, edit and verify times on a 100-page .docx.
 - The table-cell delete guard looks back only 2000 characters. A very large `<w:tcPr>` would defeat it.
 - A crash after the file is written but before the log is appended jams the doc (Q9).
 
+**All of these are closed in the real build (see §5.1).**
+
+### 5.1 Module 0 built (branch `m0-build`, 2026-12-12)
+
+The library lives in `src/`: 1124 lines, zero runtime dependencies. It has 60 tests. With the real files present (`REAL_DIR`), all 60 pass; the test-2 table matches the POC exactly. `npm run typecheck` is clean, and CI is green on GitHub.
+- **Write order is intent-first (Q9).** New text goes to `objects/`, then the signed log line is written, then the file is replaced atomically, then `ids.json`. Every crash point is tested. Each one either heals on the next `open` or is flagged by `verify`. The doc never jams. An edit that never reached the file is logged as `outside` (actor `unknown`), which puts the old text back.
+- **`ids.json` may lag the log by one line** after a crash, and `open` heals it. It is accepted only if its root matches the last line, or matches that line's `root_before` and the line's own changes produce `root_after` exactly. Anything else is refused as tampering.
+- **The path guard is built (D15),** copied from bareguard `fs.js@30e5904`. The path is re-checked on every `edit` and `cite`, so a symlink swapped in after `open` is caught.
+- **Gaps closed:** numeric entities outside the edit stay byte-identical; the table-cell guard is structural, with no lookback.
+- **Extra guards:** control characters and lone surrogates are refused in new text; log hashes are shape-checked before any path is built (a tampered log can't make `history` read `../../key`); files over 128 MB are refused; the actor can't be `unknown`; macros are detected by extension, by part and by content type.
+- **Every new guard was broken on purpose and seen to go red.**
+- **Speed** (1500 paragraphs): first open 264 ms, open again 116 ms, edit 157 ms, cite 72 ms, verify 142 ms.
+- **Still not verified:** opening in Word; Windows and macOS.
+
 ---
 
 ## 6. Out of scope
@@ -274,8 +288,9 @@ Each copied file gets a `borrowed-from:` header, like fwdloop's files do. We tak
 - **Q5 — How to write to Tessera.** Tessera is a Go library, and its standard (C2SP tlog-tiles) only covers *reading* a log. Writing to one means running a small Go server ("personality"). Decide in Module 6 whether bareoffice ships one or only documents one.
 - ~~Q6 — Who is the actor?~~ Settled: D20. Still open for later: one signing key per agent, instead of one per machine.
 - ~~Q8 — xlsx: what "as displayed" means.~~ Settled: D21. Input that shaped it: fwd's reading (raw is safer than rendered, dates need rendering) and bareguard 0.44.0's probe (the `clean` form reads with no change to bareguard; it refuses `15%`, exponent form, bracket negatives, date serials and datetimes).
-- **Q9 — `ids.json` is a mutable "latest".** fwd's lesson says records are write-once. `ids.json` is a cache covered by the root, so tampering is caught, but a crash between writing the file and writing the log could leave it stale. **Measured in the POC:**
+- **Q9 — `ids.json` is a mutable "latest".** fwd's lesson says records are write-once. `ids.json` is a cache covered by the root, so tampering is caught, but a crash between writing the file and writing the log could leave it stale. **Settled in the real build (§5.1): intent-first write order.** POC measurements, for the record:
 - If the crash comes after the file is written but before `ids.json`, the next `open` heals itself: one `outside` line, IDs kept, `verify` clean.
 - If the crash comes after the file and `ids.json` are written but before the log line, nothing is lost (`verify` flags it), but the doc is **jammed**: `open` refuses, because that same mismatch is also the sign of a tampered `ids.json`.
 - Fix in the real build: write the log line **first** (intent, then apply), or add an explicit operator `repair` command. Decide when building Module 0.
+- **Q10 — Rebuild `ids.json` from the log?** Record the first ID list in the first log line, so `ids.json` becomes a pure cache that can be rebuilt by replaying the log. That removes the lag rule and the tamper-versus-crash question entirely, and lets `verify` replay roots from the log alone. The cost is a first line of about 100 KB for 1500 paragraphs. The build agent recommends doing it before 1.0.
 - **Q7 — Name of the npm package.** `bareoffice` was free on npm on 2026-12-11 (`npm view bareoffice` gave a 404). It is only claimed once we publish.
