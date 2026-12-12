@@ -126,21 +126,29 @@ export function repairTornTail(dir, p) {
 }
 
 /**
+ * The log's last raw line and its parsed form (both null for an empty log). Throws when the tail is torn, or when it is
+ * not where the caller thinks (`rootBefore` is not its root_after): the caller holds a stale handle.
+ * @param {string} dir @param {string} file the document's path @param {string} rootBefore
+ */
+export function checkTail(dir, file, rootBefore) {
+  const { lines, torn } = readLog(logFile(dir, file));
+  if (torn) throw new Error('log ends in a torn line: open the file again to repair it');
+  const raw = lines.length ? lines[lines.length - 1] : null;
+  const last = raw ? JSON.parse(raw) : null;
+  if (last && last.root_after !== rootBefore) throw new Error('log moved on since this document was opened: open it again');
+  return { raw, last };
+}
+
+/**
  * The only writer of log lines. Key order is fixed; the signature covers the line without `sig`.
- * Refuses when the log's tail is not where the caller thinks (`rootBefore`), or is torn.
  * @param {string} dir @param {string} file the document's path
  * @param {{actor: string, op: string, changes: import('./types.js').Change[], rootBefore: string, rootAfter: string, fileAfter: string}} line
  */
 export function appendLine(dir, file, line) {
-  const p = logFile(dir, file);
-  const { lines, torn } = readLog(p);
-  if (torn) throw new Error('log ends in a torn line: open the file again to repair it');
-  const lastRaw = lines.length ? lines[lines.length - 1] : null;
-  const last = lastRaw ? JSON.parse(lastRaw) : null;
-  if (last && last.root_after !== line.rootBefore) throw new Error('log moved on since this document was opened: open it again');
+  const { raw, last } = checkTail(dir, file, line.rootBefore);
   const body = {
     seq: last ? last.seq + 1 : 1,
-    prev: lastRaw ? `sha256:${sha(lastRaw)}` : null,
+    prev: raw ? `sha256:${sha(raw)}` : null,
     ts: new Date().toISOString(),
     actor: line.actor,
     op: line.op,
@@ -150,5 +158,5 @@ export function appendLine(dir, file, line) {
     file_after: line.fileAfter,
   };
   const sig = sign(null, Buffer.from(JSON.stringify(body)), signingKey()).toString('base64');
-  fs.appendFileSync(p, `${JSON.stringify({ ...body, sig: `ed25519:${sig}` })}\n`);
+  fs.appendFileSync(logFile(dir, file), `${JSON.stringify({ ...body, sig: `ed25519:${sig}` })}\n`);
 }

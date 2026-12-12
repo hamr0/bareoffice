@@ -10,7 +10,7 @@ import { DOC_XML, loadDocx, paragraphs, replaceText, insertAfter, insertBefore, 
 import { newId, diff, applyChanges } from './chunks.js';
 import {
   writeAtomic, readJson, publicKey, signingKey, docDir, registerDoc, storeObjects, readObject,
-  logFile, readLog, repairTornTail, appendLine,
+  logFile, readLog, repairTornTail, appendLine, checkTail,
 } from './store.js';
 
 export { checkCite };
@@ -172,6 +172,7 @@ export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
   if (after.length !== ids.length || after.some((h, k) => h !== ids[k].h)) throw new Error('edit would not apply cleanly: refused');
   const out = replaceEntry(zip, DOC_XML, Buffer.from(next, 'utf8'));
   const rootBefore = rootOf(doc.ids);
+  checkTail(doc.dir, doc.path, rootBefore); // refuse a stale handle before anything is written
   if ('text' in op) storeObjects(doc.dir, [op.text]);
   appendLine(doc.dir, doc.path, { actor, op: op.op, changes: [change], rootBefore, rootAfter: rootOf(ids), fileAfter: `sha256:${sha(out)}` });
   try {

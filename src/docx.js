@@ -112,8 +112,8 @@ export function paragraphs(xml) {
 function rawIndex(raw, k) {
   let decoded = 0;
   let rawPos = 0;
-  ENTITY.lastIndex = 0;
-  for (let m = ENTITY.exec(raw); m && decoded < k; m = ENTITY.exec(raw)) {
+  for (const m of raw.matchAll(ENTITY)) { // matchAll clones the regex: decode() shares ENTITY and would reset its lastIndex
+    if (decoded >= k) break;
     const plain = m.index - rawPos;
     if (decoded + plain >= k) break;
     decoded += plain + decode(m[0]).length;
@@ -146,7 +146,7 @@ export function checkText(text) {
  */
 export function replaceText(xml, p, next) {
   if (!p.leaf) throw new Error('paragraph holds a text box: edit refused');
-  checkText(next);
+  if (typeof next !== 'string') throw new Error('new text must be a string');
   const old = p.text;
   if (old === next) return xml;
   let pre = 0;
@@ -157,6 +157,7 @@ export function replaceText(xml, p, next) {
   if (suf > 0 && /[\uDC00-\uDFFF]/.test(old[old.length - suf])) suf -= 1;
   const lo = pre; const hi = old.length - suf;
   const repl = next.slice(pre, next.length - suf);
+  checkText(repl); // tabs and line breaks may stay where they are, but cannot be written
   if (p.segs.some((s) => s.kind === 'fixed' && s.a >= lo && s.b <= hi)) throw new Error('edit removes a tab or line break: not in v1');
   const ts = p.segs.filter((s) => s.kind === 't');
   if (ts.length === 0) {
