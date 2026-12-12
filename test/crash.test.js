@@ -97,7 +97,7 @@ test('crash 4: a torn log tail (half a line): verify flags it, edit refuses, ope
 test('crash 4b: a whole line that only lacks its newline is kept, not cut', () => {
   const { file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
-  bo.cite(doc, doc.ids[0].id, A);
+  bo.cite(doc, doc.ids[0].id, 'Fixture', A);
   fs.truncateSync(logPath(file), fs.statSync(logPath(file)).size - 1); // drop the final newline
   assert.ok(bo.verify(file).problems.some((p) => /torn line/.test(p)));
   bo.open(file, A);

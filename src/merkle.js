@@ -48,12 +48,12 @@ export function proveChunk(chunks, index) {
 }
 
 /**
- * Standalone inclusion check (RFC 9162 2.1.3.2). Needs only the citation; pass `text` to also bind the chunk text.
- * Never throws: a malformed citation is simply false.
+ * Standalone inclusion check (RFC 9162 2.1.3.2). Needs only the proof; pass `text` to also bind the chunk text.
+ * Never throws: a malformed proof is simply false.
  * @param {{doc_root: string, chunk: string, chunk_hash: string, index: number, size: number, proof: string[]}} c
  * @param {string} [text]
  */
-export function checkCite(c, text) {
+export function checkProof(c, text) {
   try {
     if (text !== undefined && `sha256:${sha(text)}` !== c.chunk_hash) return false;
     if (!/^sha256:[0-9a-f]{64}$/.test(c.chunk_hash) || !Number.isInteger(c.index) || !Number.isInteger(c.size) || c.index < 0 || c.index >= c.size) return false;

@@ -1,8 +1,8 @@
 // bareoffice Module 0: docx chunks (paragraphs) with stable IDs, an RFC 6962 Merkle root, and a signed
-// hash-chained JSONL ledger, one file per document. Public API: open, edit, cite, checkCite, verify, history.
+// hash-chained JSONL ledger, one file per document. Public API: open, find, edit, cite, checkCite, verify, history.
 import { verify as edVerify } from 'node:crypto';
 import fs from 'node:fs';
-import { sha, rootOf, proveChunk, checkCite } from './merkle.js';
+import { sha, rootOf, proveChunk, checkProof } from './merkle.js';
 import { guardPath } from './guard.js';
 import { entryData, replaceEntry } from './zip.js';
 import { DOC_XML, loadDocx, paragraphs, replaceText, insertAfter, insertBefore, deleteParagraph } from './docx.js';
@@ -11,8 +11,6 @@ import {
   writeAtomic, tempName, publicKey, signingKey, ledgerPath, readLedger, repairTornTail, appendLine,
   canon, lineHash, textMap, findText,
 } from './store.js';
-
-export { checkCite };
 
 /** Largest file we read whole. Bigger is refused before any read. */
 const MAX_FILE_BYTES = 128 * 1024 * 1024;
@@ -165,23 +163,82 @@ export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
 }
 
 /**
- * Inclusion proof for one chunk against the document root. Logged as a `cite` line (before == after: nothing changed).
+ * The text of every chunk, from the file as it is now (the same bytes `open` saw). @param {Doc} doc
+ */
+function chunkTexts(doc) {
+  return loadDocx(assertFresh(doc)).paras.map((p) => p.text);
+}
+
+/**
+ * Find the chunks whose text contains `text` (exact, case-sensitive). Reads only and is not a ledger line: `open`
+ * already logged that the document was read, and `cite` logs what was quoted. Use it to get the chunk ID that `cite` needs.
+ * @when You know the words but not the chunk: search first, then cite the quote from the chunk that holds it.
+ * @fails Throws if `text` is empty or not a string, or if the file changed since `open` ("file changed since open"). No match is an empty array, not an error.
+ * @param {Doc} doc
+ * @param {string} text the words to look for
+ * @returns {{chunk: string, addr: string, at: number}[]} each hit: chunk ID, its position (`p:N`), and where the first match starts in the chunk (UTF-16 offset)
+ * @example
+ * const [hit] = find(doc, 'net 30 days');
+ * const c = cite(doc, hit.chunk, 'net 30 days', { actor: 'agent:a' });
+ */
+export function find(doc, text) {
+  if (typeof text !== 'string' || text === '') throw new Error('find needs a non-empty string');
+  /** @type {{chunk: string, addr: string, at: number}[]} */ const hits = [];
+  chunkTexts(doc).forEach((t, i) => {
+    const at = t.indexOf(text);
+    if (at >= 0) hits.push({ chunk: doc.ids[i].id, addr: `p:${i + 1}`, at });
+  });
+  return hits;
+}
+
+/**
+ * Prove that an exact quote sits inside one chunk, and that the chunk sits inside this exact version of the document
+ * (Merkle proof to the doc root). Logged as a `cite` line (before == after: nothing changed) whose `text` holds the quote.
+ * @when You are about to rely on or hand on a quote from the document: cite it, and give the result to whoever must check it.
+ * @fails Throws if the actor is bad, the chunk does not exist, the quote is empty or not a string, the quote is not word for word inside that chunk ("quote is not in that chunk"), or the file changed since `open`. Nothing is logged when it throws.
  * @param {Doc} doc
  * @param {string} chunkId
+ * @param {string} quote the exact words, a substring of the chunk's text
  * @param {{actor: string}} opts
  * @returns {Citation}
+ * @example
+ * const [hit] = find(doc, 'net 30 days');
+ * const c = cite(doc, hit.chunk, 'net 30 days', { actor: 'agent:a' });
+ * checkCite(c); // true, offline, with no document
  */
-export function cite(doc, chunkId, { actor } = /** @type {any} */ ({})) {
+export function cite(doc, chunkId, quote, { actor } = /** @type {any} */ ({})) {
   checkActor(actor);
-  const buf = assertFresh(doc);
+  const texts = chunkTexts(doc);
   const index = doc.ids.findIndex((x) => x.id === chunkId);
   if (index < 0) throw new Error(`no such chunk: ${chunkId}`);
+  if (typeof quote !== 'string' || quote === '') throw new Error('quote must be a non-empty string');
+  const text = texts[index];
+  if (!text.includes(quote)) throw new Error('quote is not in that chunk');
   const proof = proveChunk(doc.ids, index);
   appendLine(doc.ledger, {
     actor, op: 'cite', changes: [{ chunk: chunkId, addr: `p:${index + 1}`, before: proof.chunk_hash, after: proof.chunk_hash }],
-    text: textMap([loadDocx(buf).paras[index].text]), rootBefore: proof.doc_root, rootAfter: proof.doc_root, fileAfter: `sha256:${doc.fileHash}`,
+    text: textMap([text, quote]), rootBefore: proof.doc_root, rootAfter: proof.doc_root, fileAfter: `sha256:${doc.fileHash}`,
   });
-  return proof;
+  return { ...proof, text, quote };
+}
+
+/**
+ * Check a citation on its own, offline, without the document or the ledger: the quote is word for word inside the
+ * chunk text, the chunk text hashes to `chunk_hash`, and the proof leads from there to `doc_root`. It proves the quote
+ * is in a document whose root is `doc_root`; that this root is the one you trust (a ledger line, a file you hold) is for you to compare.
+ * @when You received a citation and must decide whether to trust the quote, without trusting whoever sent it.
+ * @fails Never throws. A malformed, altered or incomplete citation returns false.
+ * @param {Citation} c the object `cite` returned
+ * @returns {boolean}
+ * @example
+ * if (!checkCite(c)) throw new Error('quote not proven');
+ */
+export function checkCite(c) {
+  try {
+    return typeof c.quote === 'string' && c.quote !== '' && typeof c.text === 'string' && c.text.includes(c.quote) && checkProof(c, c.text);
+  } catch {
+    return false;
+  }
 }
 
 /**

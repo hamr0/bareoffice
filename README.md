@@ -26,7 +26,7 @@ No UI and no formatting tools. The frontier labs already do that well. This is t
 
 - **Read.** A doc becomes chunks: paragraphs, cells, rows. Each chunk has a stable ID that survives inserts and deletes.
 - **Edit.** Replace, insert and delete text, or set cells. Edits change the file in place and never rebuild it, so the rest of the file stays byte-identical.
-- **Cite.** `cite(doc, chunk)` returns the chunk's hash plus a Merkle proof against the doc's root. Anyone can check a quote belongs to that exact version without trusting the agent.
+- **Find and cite.** `find(doc, text)` returns the chunks that hold the text. `cite(doc, chunk, quote)` proves the exact quote sits inside that chunk, and the chunk inside that exact version of the doc (Merkle proof). `checkCite` confirms all of it offline, without trusting the agent.
 - **Verify.** One call replays the log and checks every link, every signature, and that the file on disk matches.
 - **History.** The full before → after timeline of any cell or paragraph: who changed it, and when.
 

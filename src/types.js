@@ -48,5 +48,9 @@
  *   | {op: 'delete', chunk: string}} Op
  */
 
-/** @typedef {{doc_root: string, chunk: string, chunk_hash: string, index: number, size: number, proof: string[]}} Citation */
+/**
+ * What `cite` returns and `checkCite` needs, nothing else: the Merkle proof (doc_root, chunk, chunk_hash, index, size,
+ * proof), the chunk's full `text` (it must hash to chunk_hash), and the `quote` (a substring of that text).
+ * @typedef {{doc_root: string, chunk: string, chunk_hash: string, index: number, size: number, proof: string[], text: string, quote: string}} Citation
+ */
 export {};

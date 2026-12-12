@@ -22,7 +22,7 @@ test('refuse: edit and cite after the file changed on disk since open', () => {
   refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: 'agent edit' }, A), /file changed since open/);
   refused(file, () => bo.edit(doc, { op: 'insertAfter', chunk: doc.ids[3].id, text: 'agent edit' }, A), /file changed since open/);
   refused(file, () => bo.edit(doc, { op: 'delete', chunk: doc.ids[3].id }, A), /file changed since open/);
-  refused(file, () => bo.cite(doc, doc.ids[3].id, A), /file changed since open/);
+  refused(file, () => bo.cite(doc, doc.ids[3].id, 'Paragraph', A), /file changed since open/);
   // the way out is a fresh open: it logs the outside change, then edits work again
   const again = bo.open(file, A);
   const lines = logLines(file);
@@ -214,7 +214,7 @@ test('refuse: unknown chunk id in edit and cite, unknown op, no-op edit', () => 
     refused(file, () => bo.edit(doc, { op: 'delete', chunk: bad }, A), /no such chunk/);
     refused(file, () => bo.edit(doc, { op: 'insertAfter', chunk: bad, text: 'x' }, A), /no such chunk/);
     refused(file, () => bo.edit(doc, { op: 'insertBefore', chunk: bad, text: 'x' }, A), /no such chunk/);
-    refused(file, () => bo.cite(doc, bad, A), /no such chunk/);
+    refused(file, () => bo.cite(doc, bad, 'Paragraph', A), /no such chunk/);
   }
   refused(file, () => bo.edit(doc, { op: 'move', chunk: real.id }, A), /unknown op: move/);
   refused(file, () => bo.edit(doc, { op: 'replace', chunk: real.id, text: paragraphs(docXml(file))[4].text }, A), /edit changes nothing/);
@@ -232,7 +232,7 @@ test('key deleted after first use: open and edit refuse (no new key minted), ver
   const open = () => bo.open(file, A);
   refused(file, open, /signing key missing from an existing store/);
   refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[4].id, text: 'two' }, A), /signing key missing from an existing store/);
-  refused(file, () => bo.cite(doc, doc.ids[4].id, A), /signing key missing from an existing store/);
+  refused(file, () => bo.cite(doc, doc.ids[4].id, 'Paragraph', A), /signing key missing from an existing store/);
   assert.equal(fs.existsSync(path.join(home, 'key')), false, 'a new private key was minted');
   // a brand-new doc in the same store is refused too, with nothing written for it
   const other = path.join(path.dirname(file), 'other.docx');

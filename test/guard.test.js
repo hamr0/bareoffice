@@ -59,7 +59,7 @@ test('guard: a link swapped in AFTER open is caught when edit and cite use the p
   fs.rmSync(file);
   fs.symlinkSync(key, file);
   refused(key, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: 'x' }, A), /inside the bareoffice store/);
-  refused(key, () => bo.cite(doc, doc.ids[3].id, A), /inside the bareoffice store/);
+  refused(key, () => bo.cite(doc, doc.ids[3].id, 'Paragraph', A), /inside the bareoffice store/);
   assert.deepEqual(fs.readFileSync(key), keyBefore);
 });
 

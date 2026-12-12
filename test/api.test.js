@@ -14,7 +14,7 @@ test('actor: required, a non-empty string, and never "unknown" (that name is res
   assert.throws(() => bo.open(file, /** @type {any} */ (undefined)), /actor must be/);
   const doc = bo.open(file, A);
   refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: 'x' }, { actor: 'unknown' }), /actor must be/);
-  refused(file, () => bo.cite(doc, doc.ids[3].id, /** @type {any} */ ({})), /actor must be/);
+  refused(file, () => bo.cite(doc, doc.ids[3].id, 'Paragraph', /** @type {any} */ ({})), /actor must be/);
 });
 
 test('macro files: readable, never edited (by extension, by VBA part, by content type)', () => {
@@ -27,7 +27,7 @@ test('macro files: readable, never edited (by extension, by VBA part, by content
     const { file } = sandbox(bytes, name);
     const doc = bo.open(file, A); // reading is fine
     assert.equal(doc.readOnly, true, label);
-    const c = bo.cite(doc, doc.ids[0].id, A);
+    const c = bo.cite(doc, doc.ids[0].id, 'e', A);
     assert.ok(bo.checkCite(c));
     for (const op of [{ op: 'replace', chunk: doc.ids[0].id, text: 'x' }, { op: 'insertAfter', chunk: doc.ids[0].id, text: 'x' }, { op: 'delete', chunk: doc.ids[0].id }]) {
       refused(file, () => bo.edit(doc, /** @type {any} */ (op), A), /macro-enabled file: edit refused/);
@@ -162,7 +162,7 @@ test('files: after open, edit and cite the store holds the key, key.pub and ONE 
   const { dir, file, home } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
   bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: 'one' }, A);
-  bo.cite(doc, doc.ids[3].id, A);
+  bo.cite(doc, doc.ids[3].id, 'one', A);
   bo.edit(doc, { op: 'insertAfter', chunk: doc.ids[3].id, text: 'two' }, A);
   bo.open(file, A);
   assert.deepEqual(filesUnder(home), ['key', 'key.pub', `${file.slice(1)}.jsonl`].sort());
@@ -197,7 +197,7 @@ test('two documents with the same name in different folders get separate ledgers
 });
 
 test('checkCite never throws on a malformed citation', () => {
-  for (const bad of [{}, { doc_root: 'x', chunk: 'p', chunk_hash: 'nope', index: 0, size: 1, proof: [] }, null, { chunk_hash: `sha256:${'0'.repeat(64)}`, index: 5, size: 2, proof: [] }]) {
+  for (const bad of [{}, { doc_root: 'x', chunk: 'p', chunk_hash: 'nope', index: 0, size: 1, proof: [], text: 'a', quote: 'a' }, null, { chunk_hash: `sha256:${'0'.repeat(64)}`, index: 5, size: 2, proof: [], text: 'a', quote: 'a' }]) {
     assert.equal(bo.checkCite(/** @type {any} */ (bad)), false);
   }
 });

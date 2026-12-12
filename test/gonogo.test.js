@@ -159,7 +159,7 @@ test('3. tamper is caught', () => {
   const doc = bo.open(file, A);
   bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: 'one' }, A);
   bo.edit(doc, { op: 'replace', chunk: doc.ids[4].id, text: 'two' }, A);
-  bo.cite(doc, doc.ids[3].id, A);
+  bo.cite(doc, doc.ids[3].id, 'one', A);
   const lp = logPath(file);
   const good = fs.readFileSync(lp, 'utf8');
   const lines = good.trim().split('\n');
@@ -233,11 +233,12 @@ test('cite proof checks, and fails when anything is altered', () => {
   const { file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
   for (const k of [0, 1, 7, doc.ids.length - 1]) {
-    const c = bo.cite(doc, doc.ids[k].id, A);
-    assert.equal(bo.checkCite(c, paragraphs(docXml(file))[k].text), true);
+    const text = paragraphs(docXml(file))[k].text;
+    const c = bo.cite(doc, doc.ids[k].id, text.slice(1, 6), A);
+    assert.equal(bo.checkCite(c), true);
     assert.equal(bo.checkCite({ ...c, chunk: 'pdeadbeef' }), false);
     assert.equal(bo.checkCite({ ...c, index: c.index ^ 1 }), false);
-    assert.equal(bo.checkCite(c, 'other text'), false);
+    assert.equal(bo.checkCite({ ...c, text: 'other text', quote: 'other' }), false);
   }
 });
 
