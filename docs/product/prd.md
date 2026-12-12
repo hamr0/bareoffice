@@ -37,11 +37,11 @@ Neither one leaves a trail you can trust. You can't tell **which cell or paragra
 |---|---|
 | D1 | **bareoffice reads and edits.** Agents edit **through** bareoffice, not with some other tool that bareoffice merely watches. |
 | D2 | **JS.** ESM + JSDoc, no build step, per LIBRARY_CONVENTIONS. |
-| D3 | **Five functions:** `open`, `edit`, `cite`, `verify`, plus a `history()` helper that reads the log back. If an agent can't do it through these, it's out of scope. (`export` is an operator command in the CLI, not an agent tool.) |
+| D3 | **The primitives:** read (`open`, `find`), change (`edit`), prove (`cite`, `checkCite`, `verify`), look back (`history`). If an agent can't do it through these, it's out of scope. (Updated by D23.) (`export` is an operator command in the CLI, not an agent tool.) |
 | D4 | **One local log per document, in plain JSONL.** Each line is hash-chained to the line before it. Only hashes go in the log. The actual text sits in a separate objects store. |
 | D5 | **One Merkle tree**, over each document's chunks. The document's identity is its root, and `cite` proofs come from it. There is **no** second tree over the log: the hash of the log's last line already covers every line before it, so that one hash is what gets stamped. (hamr, 2026-12-11) |
 | D6 | **Tessera is an optional add-on layer, ready to switch on when needed.** It is not in the core. It receives the same last-line hash that OTS stamps, and builds its own Merkle tree on its side, so switching it on never changes an old log. |
-| D7 | **Stable chunk IDs.** IDs are given out the first time a file is opened and kept in the store (`ids.json`). Each Merkle leaf is the hash of a chunk's ID **and** its text, so the root also covers the IDs: editing `ids.json` by hand is caught. bareoffice moves them correctly on its own inserts and deletes. An edit made outside bareoffice is caught by `verify`, and a re-open lines the IDs up again. The file's bytes are never touched for bookkeeping. |
+| D7 | **Stable chunk IDs.** IDs are given out the first time a file is opened and recorded in the ledger's first line; later IDs are replayed from the ledger (D22). Each Merkle leaf is the hash of a chunk's ID **and** its text, so the root also covers the IDs: changing an ID in the ledger is caught. bareoffice moves them correctly on its own inserts and deletes. An edit made outside bareoffice is caught by `verify`, and a re-open lines the IDs up again. The file's bytes are never touched for bookkeeping. |
 | D8 | **v1 edits are content only.** For text documents: `replace`, `insertAfter`, `insertBefore` or `delete` a chunk. For sheets: set a cell, add a row, delete a row. No styling. Edits change the XML in place and never rebuild the file. |
 | D9 | **The operator holds the signing key, the agent never does.** It's an ed25519 key from the built-in `node:crypto`, loaded from a path set in an env variable (default `~/.bareoffice/key`). |
 | D10 | **Interfaces: a JS library, a CLI and an MCP server.** There is **no UI**. |
@@ -55,34 +55,38 @@ Neither one leaves a trail you can trust. You can't tell **which cell or paragra
 | D18 | **Macro files** (.docm, .xlsm, .pptm) can be read but not edited in v1. (Claude's pick, not objected to; flip if wanted) |
 | D20 | **The actor is always an agent.** bareoffice is for agents, not humans, so there is no human editing path. The agent's name is fixed when the MCP server or CLI starts (for example `bareoffice mcp --actor claude-code`). The agent can't pick or change its name on a call. Edits from anywhere else show up as `outside` with actor `unknown`. (hamr, 2026-12-11) |
 | D21 | **Three ways to read a value, set by whoever runs the agent.** `clean` (the default): text that can't be misread, for agents and scripts. Numbers are written out in full and never rounded or in exponent form, a percent stays a fraction (`0.15`), a negative gets a leading `-`, and a date becomes `YYYY-MM-DD`. `raw`: exactly what the file stores (`45000`, `1E-05`), plus the format code. `shown`: what a person sees in the app (`1,250`, `15%`), best effort, shipped after `clean` and `raw`. The operator sets the default view per agent at start-up (`--view clean\|raw\|shown`), and a single call can ask for another view. Hashes, the log and citations always use the raw value, so the view never changes a proof. Mechanism in the lib, policy in the adopter: nothing is shaped for one user. (hamr, 2026-12-11) |
+| D22 | **One ledger per document, nothing else.** Each doc gets exactly one file: `~/.bareoffice/<the doc's absolute path, mirrored>.jsonl`, for example `~/.bareoffice/home/x/work/report.docx.jsonl`. Add one machine key (`key` + `key.pub`). There is no `ids.json`, `paths.json`, `objects/` or index: IDs are replayed from the ledger, and the path is the lookup. Each line has a `signed` part (hashes, who, when, chained and ed25519-signed) and a `text` part (the before/after words, checked against their hashes but not signed). Blanking a text entry is redaction and still verifies; changing one is tampering. This replaces the file layout in D4 and D13. No other file may be added without asking. (hamr, 2026-12-12) |
+| D23 | **Cite a quote, and find it first.** `find(doc, text)` returns the chunks that hold the text. `cite(doc, chunk, quote)` proves the exact quote sits inside that chunk, and the chunk inside that exact version of the doc (Merkle proof). `checkCite` confirms all of it offline without trusting the agent. Every cite is a ledger line. This is what fwdloop and bareloop rely on: a quote that is word for word in the source. (hamr, 2026-12-12) |
+| D24 | **Agent-facing docs follow the suite.** `bareoffice.context.md` (the full contract, per LIBRARY_CONVENTIONS) and `primitives.json` (every primitive: when, import, signature, how it fails, example), generated from the JSDoc by a generator copied from mailproof, with a `--check` in CI so it can't drift. Three doors, one engine: the library (import), MCP (tool calls), and these two files (how an agent learns the primitives). (hamr, 2026-12-12) |
+| D25 | **The CLI is for the operator only:** `bareoffice mcp --actor <name>`, `bareoffice verify <file>`, `bareoffice history <file>`. Agents use MCP or the library, never the CLI. (hamr, 2026-12-12) |
 | D19 | **The history follows a moved or renamed doc.** bareoffice finds the log whose last `file_after` matches the file's hash. (Claude's pick, not objected to; flip if wanted) |
 
 ---
 
 ## 3. How it works
 
-### Files
+### Files (D22)
 
 ```
-~/work/report.docx                          ← the document, wherever it is
-~/.bareoffice/<doc-id>/report.docx.jsonl    ← the hash-chained log (hashes only)
-~/.bareoffice/<doc-id>/objects/             ← chunk text, stored under its hash
-~/.bareoffice/<doc-id>/ids.json             ← stable chunk IDs → where each one sits now
-~/.bareoffice/key                           ← operator's signing key
+~/work/report.docx                                 ← the document, wherever it is
+~/.bareoffice/home/you/work/report.docx.jsonl      ← its one ledger: same name + .jsonl
+~/.bareoffice/key, key.pub                         ← one signing key for the machine
 ```
 
-`<doc-id>` is a random ID given out on the first open, so two `report.docx` files in different folders never share a log. bareoffice finds a doc's log by its path first, then by its hash if the file moved (D19).
+The mirrored path means two `report.docx` files in different folders never share a ledger, and no index is needed. A moved file is found by its hash (D19, later).
 
 ### One edit, end to end
 
 1. `open("budget.xlsx")` splits the file into chunks: paragraphs, cells, slides. Each chunk gets a stable ID and its own hash. The document root is the Merkle root over all the chunk hashes. The raw file's hash is kept too. The log gets an `open` line.
 2. If the file changed since the last line in the log (its hash no longer matches), bareoffice first writes an **`outside` line**. That line lists every chunk that changed, with before and after, and the actor `unknown`. This is how changes made outside bareoffice still get traced.
-3. `edit(doc, op, actor)` changes the XML in place, stores each new chunk in `objects/`, works out the new root, and adds one signed line:
+3. `edit(doc, op, actor)` changes the XML in place, works out the new root, and adds one line to the doc's ledger. The `signed` part is chained and signed; the `text` part holds the before/after words keyed by their hashes, and is not signed:
 
 ```json
-{"seq":7,"prev":"sha256:…","ts":"2026-12-11T13:40:00Z","actor":"agent:x","op":"set",
- "changes":[{"chunk":"r:k3f9/c:a21","addr":"Sheet1!D12","before":"sha256:aa…","after":"sha256:bb…"}],
- "root_before":"sha256:…","root_after":"sha256:…","file_after":"sha256:…","sig":"ed25519:…"}
+{"signed":{"seq":7,"prev":"sha256:…","ts":"2026-12-11T13:40:00Z","actor":"agent:x","op":"set",
+  "changes":[{"chunk":"r:k3f9/c:a21","addr":"Sheet1!D12","before":"sha256:aa…","after":"sha256:bb…"}],
+  "root_before":"sha256:…","root_after":"sha256:…","file_after":"sha256:…"},
+ "sig":"ed25519:…",
+ "text":{"sha256:aa…":"<old words>","sha256:bb…":"<new words>"}}
 ```
 
    `chunk` is the stable ID. `addr` is the human-readable address at the moment of the edit. Rows and columns each get a stable ID, and a cell's ID is its row ID plus its column ID, so inserting a row doesn't break the history.
@@ -96,7 +100,7 @@ Neither one leaves a trail you can trust. You can't tell **which cell or paragra
    If any check fails, someone touched the document or the log outside bareoffice.
 6. `history(doc, chunkId?)` reads the log back. It gives the full before → after timeline for one cell, or for the whole document.
 
-**Redaction:** you can delete a blob from `objects/` and the log still verifies, because only hashes are chained. You can still prove "something was here, and agent:x changed it at 13:40" without keeping the text. This helps with GDPR.
+**Redaction:** you can blank or remove a `text` entry in the ledger and it still verifies (reported as `redacted`), because only the `signed` part is chained. Changing a text entry so it no longer matches its hash is tampering. You can still prove "something was here, and agent:x changed it at 13:40" without keeping the text. This helps with GDPR.
 
 ---
 
@@ -214,8 +218,8 @@ Speed is measured, not assumed: open, edit and verify times on a 100-page .docx.
 ### 5.1 Module 0 built (branch `m0-build`, 2026-12-12)
 
 The library lives in `src/`: 1124 lines, zero runtime dependencies. It has 60 tests. With the real files present (`REAL_DIR`), all 60 pass; the test-2 table matches the POC exactly. `npm run typecheck` is clean, and CI is green on GitHub.
-- **Write order is intent-first (Q9).** New text goes to `objects/`, then the signed log line is written, then the file is replaced atomically, then `ids.json`. Every crash point is tested. Each one either heals on the next `open` or is flagged by `verify`. The doc never jams. An edit that never reached the file is logged as `outside` (actor `unknown`), which puts the old text back.
-- **`ids.json` may lag the log by one line** after a crash, and `open` heals it. It is accepted only if its root matches the last line, or matches that line's `root_before` and the line's own changes produce `root_after` exactly. Anything else is refused as tampering.
+- **Write order is intent-first (Q9).** The ledger line (signed part + text) is written first, then the file is replaced atomically. Every crash point is tested. Each one either heals on the next `open` or is flagged by `verify`. The doc never jams. An edit that never reached the file is logged as `outside` (actor `unknown`), which puts the old text back.
+- **One ledger, nothing else (D22, built 2026-12-12).** The store holds only `key`, `key.pub` and one `.jsonl` per doc (mode 0600, since it holds the doc's text). A hard-killed write can leave `<doc>.bareoffice.tmp`; the next `open` removes it. A torn last line is cut or finished on `open`. A hand-edited or missing middle line makes `open` refuse and `verify` name it. 63 tests pass with `REAL_DIR`; 13 mutants all went red. Speed at 1500 paragraphs stayed under 2× the old build (cite 1.9×, because it now stores the quoted text).
 - **The path guard is built (D15),** copied from bareguard `fs.js@30e5904`. The path is re-checked on every `edit` and `cite`, so a symlink swapped in after `open` is caught.
 - **Gaps closed:** numeric entities outside the edit stay byte-identical; the table-cell guard is structural, with no lookback.
 - **Extra guards:** control characters and lone surrogates are refused in new text; log hashes are shape-checked before any path is built (a tampered log can't make `history` read `../../key`); files over 128 MB are refused; the actor can't be `unknown`; macros are detected by extension, by part and by content type.
@@ -250,8 +254,8 @@ The library lives in `src/`: 1124 lines, zero runtime dependencies. It has 60 te
 
 | # | Module | Riskiest assumption it tests |
 |---|---|---|
-| 0 | **docx + core log**: zip read and in-place write, chunks, stable IDs, Merkle root, JSONL chain, ed25519, `open/edit/cite/verify/history`, `outside` lines | Can we edit XML in place across split runs without breaking the file, and spot an outside edit as one clean change? (§5) |
-| 1 | **CLI + MCP server**: thin wrappers; MCP is the only writer | Can any agent (Claude Code, Codex, others) use it with nothing beyond the MCP config? |
+| 0 | **docx + core log** (built; next: one-ledger layout D22, `find` + quote `cite` D23, demo): zip read and in-place write, chunks, stable IDs, Merkle root, JSONL chain, ed25519, `open/edit/cite/verify/history`, `outside` lines | Can we edit XML in place across split runs without breaking the file, and spot an outside edit as one clean change? (§5) |
+| 1 | **MCP server + operator CLI** (D25), plus `context.md` and `primitives.json` (D24); MCP is the only writer | Can any agent (Claude Code, Codex, others) use it with nothing beyond the MCP config? |
 | 2 | **xlsx**: per-cell chunks, row and column IDs, shared strings, dates and number formats | Does setting a cell keep the formulas and styles around it intact? |
 | 3 | **CSV, including big files**: stream, sample, row hashes, cell-level changes | Can we open, edit and verify a 1 GB CSV with memory that stays flat? |
 | 4 | **OTS stamps**: one stamp per session, on the log's last-line hash, pending → confirmed | Is stamping truly optional (no `ots` installed = everything else still works), and can a stamp be checked offline? |
@@ -292,5 +296,5 @@ Each copied file gets a `borrowed-from:` header, like fwdloop's files do. We tak
 - If the crash comes after the file is written but before `ids.json`, the next `open` heals itself: one `outside` line, IDs kept, `verify` clean.
 - If the crash comes after the file and `ids.json` are written but before the log line, nothing is lost (`verify` flags it), but the doc is **jammed**: `open` refuses, because that same mismatch is also the sign of a tampered `ids.json`.
 - Fix in the real build: write the log line **first** (intent, then apply), or add an explicit operator `repair` command. Decide when building Module 0.
-- **Q10 — Rebuild `ids.json` from the log?** Record the first ID list in the first log line, so `ids.json` becomes a pure cache that can be rebuilt by replaying the log. That removes the lag rule and the tamper-versus-crash question entirely, and lets `verify` replay roots from the log alone. The cost is a first line of about 100 KB for 1500 paragraphs. The build agent recommends doing it before 1.0.
+- ~~Q10 — Rebuild `ids.json` from the log?~~ Settled by D22: there is no `ids.json`; IDs are replayed from the ledger. Old text: Record the first ID list in the first log line, so `ids.json` becomes a pure cache that can be rebuilt by replaying the log. That removes the lag rule and the tamper-versus-crash question entirely, and lets `verify` replay roots from the log alone. The cost is a first line of about 100 KB for 1500 paragraphs. The build agent recommends doing it before 1.0.
 - **Q7 — Name of the npm package.** `bareoffice` was free on npm on 2026-12-11 (`npm view bareoffice` gave a 404). It is only claimed once we publish.
