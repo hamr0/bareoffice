@@ -25,7 +25,7 @@
     "typecheck": "tsc --noEmit",
     "build:types": "tsc",
     "prepack": "npm run build:types",
-    "test": "node --test test/"
+    "test": "node --test \"test/*.test.js\""
   },
   "license": "Apache-2.0",
   "devDependencies": {
