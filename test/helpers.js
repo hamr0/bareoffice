@@ -29,13 +29,14 @@ export const docXml = (file) => {
   const z = readZip(fs.readFileSync(file));
   return entryData(z.entries.find((e) => e.name === 'word/document.xml')).toString('utf8');
 };
-export const docDirOf = (file) => {
-  const home = process.env.BAREOFFICE_HOME;
-  const id = JSON.parse(fs.readFileSync(path.join(home, 'paths.json'), 'utf8'))[fs.realpathSync(file)];
-  return path.join(home, id);
-};
-export const logPath = (file) => path.join(docDirOf(file), `${path.basename(file)}.jsonl`);
-export const logLines = (file) => fs.readFileSync(logPath(file), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+/** Where the ledger of `file` must be: computed here from the spec, not by src/store.js. POSIX paths. */
+export const logPath = (file) => path.join(process.env.BAREOFFICE_HOME, `${fs.realpathSync(file)}.jsonl`);
+/** The ledger as written: [{signed, sig, text}, ...]. */
+export const rawLines = (file) => fs.readFileSync(logPath(file), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+/** The ledger flattened for assertions: the signed fields, plus `sig` and `text`. */
+export const logLines = (file) => rawLines(file).map((l) => ({ ...l.signed, sig: l.sig, text: l.text }));
+/** Every file under `dir`, relative and sorted: what bareoffice has written. */
+export const filesUnder = (dir) => walk(dir).map(([f]) => f).sort();
 
 const walk = (d, base = d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (
   e.isDirectory() ? walk(path.join(d, e.name), base) : [[path.relative(base, path.join(d, e.name)), sha(fs.readFileSync(path.join(d, e.name)))]])) : []);
@@ -47,7 +48,7 @@ export function refused(file, fn, re) {
   assert.throws(fn, re);
   const a = snap(file);
   assert.deepEqual(a.file, b.file, 'the document changed after a refusal');
-  assert.deepEqual(a.store, b.store, 'the store (log, ids.json, objects, paths) changed after a refusal');
+  assert.deepEqual(a.store, b.store, 'the store (ledger, key) changed after a refusal');
 }
 export const idOf = (doc, file, startsWith) => doc.ids[paragraphs(docXml(file)).findIndex((p) => p.text.startsWith(startsWith))].id;
 

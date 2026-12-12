@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as bo from '../src/index.js';
 import { guardPath } from '../src/guard.js';
-import { A, sandbox, fixture, refused, tmp, docDirOf } from './helpers.js';
+import { A, sandbox, fixture, refused, tmp, logPath } from './helpers.js';
 
 const DENIED = /path denied/;
 
@@ -23,7 +23,7 @@ test('guard: a path inside the store is refused for open, verify and history, ho
   const { file, home } = sandbox(fixture('fixture'));
   bo.open(file, A);
   const key = path.join(home, 'key');
-  const log = path.join(docDirOf(file), 'doc.docx.jsonl');
+  const log = logPath(file);
   for (const p of [key, log, home, path.join(home, 'nothing-yet.docx'), `${home}/../store/key`, path.join(home, 'a', '..', 'key'), `${home}//key`]) {
     refused(file, () => bo.open(p, A), DENIED);
     assert.throws(() => bo.verify(p), DENIED, p);

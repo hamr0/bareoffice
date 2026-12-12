@@ -1,5 +1,5 @@
 // RFC 6962 Merkle tree over a document's chunks. A leaf covers the chunk's ID AND its text hash, so the root
-// also covers the IDs: editing ids.json by hand changes the root and is caught.
+// also covers the IDs: editing the chunk list in the ledger by hand changes the root and is caught.
 import { createHash } from 'node:crypto';
 
 /** sha256 hex of a string or buffer. @param {string|Buffer} b */

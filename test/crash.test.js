@@ -1,4 +1,4 @@
-// Q9: intent-first write order (signed log line, then the file, then ids.json). Each crash point is made real
+// Q9: intent-first write order (signed ledger line, then the file). Each crash point is made real
 // by taking away write permission at exactly that step, and each must be self-healing on the next open
 // or flagged by verify, never a jammed document. Skipped as root (root ignores file modes).
 import { test } from 'node:test';
@@ -6,23 +6,22 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as bo from '../src/index.js';
-import { A, sha, sandbox, docXml, docDirOf, logPath, logLines, fixture, refused, skipRoot } from './helpers.js';
+import { A, sandbox, docXml, logPath, logLines, filesUnder, fixture, refused, skipRoot } from './helpers.js';
 import { paragraphs } from '../src/docx.js';
+import { writeAtomic } from '../src/store.js';
 
 const TEXT = 'text written by the crashed edit';
 const hasText = (file, t) => paragraphs(docXml(file)).some((p) => p.text === t);
-const idsOf = (file) => JSON.parse(fs.readFileSync(path.join(docDirOf(file), 'ids.json'), 'utf8'));
 /** Run `fn` with `target` made read-only (mode `ro`), always restoring it. */
 const locked = (target, ro, rw, fn) => { fs.chmodSync(target, ro); try { return fn(); } finally { fs.chmodSync(target, rw); } };
 
 test('crash 1: the log append fails (before anything else is written): nothing changed, the handle still works', skipRoot, () => {
   const { file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
-  const fileBefore = fs.readFileSync(file); const logBefore = fs.readFileSync(logPath(file)); const idsBefore = idsOf(file);
+  const fileBefore = fs.readFileSync(file); const logBefore = fs.readFileSync(logPath(file));
   locked(logPath(file), 0o444, 0o644, () => assert.throws(() => bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A), /EACCES/));
   assert.deepEqual(fs.readFileSync(file), fileBefore);
   assert.deepEqual(fs.readFileSync(logPath(file)), logBefore);
-  assert.deepEqual(idsOf(file), idsBefore);
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
   bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A); // same handle, now it works
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
@@ -31,20 +30,19 @@ test('crash 1: the log append fails (before anything else is written): nothing c
 test('crash 2: the log line is written but the file cannot be replaced: flagged by verify, healed by the next open', skipRoot, () => {
   const { dir, file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
-  const idsBefore = idsOf(file); const fileBefore = fs.readFileSync(file);
+  const fileBefore = fs.readFileSync(file);
   const target = doc.ids[3].id;
   locked(dir, 0o555, 0o755, () => assert.throws(() => bo.edit(doc, { op: 'replace', chunk: target, text: TEXT }, A), /edit is logged but the file could not be written/));
   assert.deepEqual(fs.readFileSync(file), fileBefore, 'the file is untouched');
-  assert.deepEqual(idsOf(file), idsBefore, 'ids.json is untouched');
-  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), [], 'no temp file left behind');
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store'], 'no temp file left behind');
   assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'replace'], 'the intent is in the log');
   // verify flags it, in words that say what happened
   const v = bo.verify(file);
   assert.equal(v.ok, false);
   assert.ok(v.problems.some((p) => /file on disk differs/.test(p)), v.problems.join('|'));
-  assert.ok(v.problems.some((p) => /ids\.json is one log line behind/.test(p)), v.problems.join('|'));
+  assert.ok(v.problems.some((p) => /root recomputed from the file differs/.test(p)), v.problems.join('|'));
   // the stale handle is refused: the log moved on without it
-  refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[4].id, text: 'x' }, A), /log moved on/);
+  refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[4].id, text: 'x' }, A), /ledger moved on/);
   // not jammed: open heals. The edit never reached the file, so the file now differs from the logged state: one `outside` line.
   const again = bo.open(file, A);
   const ops = logLines(file).map((l) => l.op);
@@ -61,41 +59,36 @@ test('crash 2: the log line is written but the file cannot be replaced: flagged 
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
-test('crash 3: file replaced, ids.json cannot be written: verify names the lag, open heals it with no outside line', skipRoot, () => {
-  const { file } = sandbox(fixture('fixture'));
+test('crash 3: a hard kill in the middle of the atomic file write leaves a temp file: the next open removes it and the doc is fine', () => {
+  const { dir, file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
-  const dir = docDirOf(file);
-  const idsBefore = idsOf(file);
-  locked(dir, 0o555, 0o755, () => assert.throws(() => bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A), /ids\.json could not be written/));
-  assert.ok(hasText(file, TEXT), 'the edit landed in the file');
-  assert.deepEqual(idsOf(file), idsBefore, 'ids.json is one line behind');
-  const v = bo.verify(file);
-  assert.equal(v.ok, false);
-  assert.deepEqual(v.problems.filter((p) => !/paragraphs|recomputed/.test(p)), ['ids.json is one log line behind (interrupted write): open the file again to heal it']);
-  const again = bo.open(file, A);
-  assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'replace', 'open'], 'nothing was lost, so nothing is logged as outside');
-  assert.equal(again.ids[3].h, sha(TEXT));
+  fs.writeFileSync(`${file}.bareoffice.tmp`, 'half a docx'); // what a kill between write and rename leaves
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'doc.docx.bareoffice.tmp', 'store']);
+  bo.open(file, A);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store']);
+  assert.ok(doc);
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
-test('crash 3b: the handle stays usable after an ids.json failure, and the next edit heals ids.json', skipRoot, () => {
-  const { file } = sandbox(fixture('fixture'));
-  const doc = bo.open(file, A);
-  locked(docDirOf(file), 0o555, 0o755, () => assert.throws(() => bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A), /ids\.json could not be written/));
-  bo.edit(doc, { op: 'replace', chunk: doc.ids[4].id, text: 'second' }, A);
-  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+test('crash 3b: an atomic write that fails at the rename (temp already written) removes its temp file', () => {
+  const { dir } = sandbox(fixture('fixture'));
+  const target = path.join(dir, 'target');
+  fs.mkdirSync(path.join(target, 'inside'), { recursive: true }); // a rename onto a non-empty directory fails
+  assert.throws(() => writeAtomic(target, 'data'));
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'target']);
 });
 
-test('crash 4: a torn log tail (half a line): verify flags it, edit refuses, open cuts it off and keeps it in torn.log', () => {
+test('crash 4: a torn log tail (half a line): verify flags it, edit refuses, open cuts it off and no other file appears', () => {
   const { file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
   const good0 = fs.readFileSync(logPath(file));
-  const frag = '{"seq":2,"prev":"sha256:ab';
+  const frag = '{"signed":{"seq":2,"prev":"sha256:ab';
   fs.appendFileSync(logPath(file), frag);
   assert.ok(bo.verify(file).problems.some((p) => /torn line/.test(p)));
   refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A), /torn line/);
   bo.open(file, A);
-  assert.deepEqual(fs.readFileSync(path.join(docDirOf(file), 'torn.log'), 'utf8'), `${frag}\n`);
+  assert.ok(!filesUnder(process.env.BAREOFFICE_HOME).some((f) => /torn/.test(f)), 'no repair log');
+  assert.equal(filesUnder(process.env.BAREOFFICE_HOME).length, 3, 'key, key.pub, the ledger');
   assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'open']);
   assert.ok(fs.readFileSync(logPath(file)).subarray(0, good0.length).equals(good0), 'the good lines are untouched');
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
@@ -112,14 +105,20 @@ test('crash 4b: a whole line that only lacks its newline is kept, not cut', () =
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
-test('crash 5: a first open that died before its log line leaves no half-document: the next open starts clean', () => {
+test('crash 5: a first open torn mid-line, or a ledger lost, leaves no half-document: the next open starts clean', () => {
   const { file } = sandbox(fixture('fixture'));
   bo.open(file, A);
-  fs.rmSync(logPath(file)); // what a crash between ids.json and the first log line leaves behind
-  assert.equal(bo.verify(file).ok, false);
-  const again = bo.open(file, A);
-  assert.deepEqual(logLines(file).map((l) => l.op), ['open']);
+  const first = fs.readFileSync(logPath(file), 'utf8');
+  fs.writeFileSync(logPath(file), first.slice(0, 200)); // the first line cut mid-write
+  assert.ok(bo.verify(file).problems.some((p) => /torn line/.test(p)));
+  let again = bo.open(file, A);
+  assert.deepEqual(logLines(file).map((l) => [l.seq, l.op]), [[0, 'open']]);
   assert.equal(again.ids.length, paragraphs(docXml(file)).length);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  fs.rmSync(logPath(file)); // ledger gone entirely
+  assert.equal(bo.verify(file).ok, false);
+  again = bo.open(file, A);
+  assert.deepEqual(logLines(file).map((l) => l.op), ['open']);
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
@@ -136,43 +135,40 @@ test('crash 6: key written but key.pub not: the next use makes key.pub from the 
 });
 
 // ---- tamper must not look like a crash
-test('tamper: a hand-edited ids.json is refused by open and named as a root mismatch (not as a lag)', () => {
+const rewrite = (file, f) => {
+  const lines = fs.readFileSync(logPath(file), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  f(lines);
+  fs.writeFileSync(logPath(file), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+};
+
+test('tamper: a hand-edited change in the ledger is refused by open and named by verify (bad signature, not a crash)', () => {
   const { file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
-  const f = path.join(docDirOf(file), 'ids.json');
-  const ids = idsOf(file);
-  [ids[0].id, ids[1].id] = [ids[1].id, ids[0].id];
-  fs.writeFileSync(f, JSON.stringify(ids));
-  refused(file, () => bo.open(file, A), /ids\.json does not match the log/);
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A);
+  rewrite(file, (l) => { l[1].signed.changes[0].chunk = doc.ids[4].id; });
+  refused(file, () => bo.open(file, A), /ledger does not replay/);
   const v = bo.verify(file);
-  assert.ok(v.problems.includes('ids.json root differs from last logged root_after'), v.problems.join('|'));
-  assert.ok(!v.problems.some((p) => /behind/.test(p)));
-  assert.ok(doc);
+  assert.ok(v.problems.includes('line 2: bad signature'), v.problems.join('|'));
 });
 
-test('tamper: ids.json rolled back to an older SIGNED state is healed to the state the log says, so nothing is gained', () => {
+test('tamper: the newest line cut off (a rollback) is not a crash: verify flags the file, open logs it as outside', () => {
   const { file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
-  const f = path.join(docDirOf(file), 'ids.json');
-  const old = fs.readFileSync(f);
   bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A);
-  const truth = idsOf(file);
-  fs.writeFileSync(f, old); // the rollback
-  assert.ok(bo.verify(file).problems.some((p) => /behind/.test(p)));
-  const again = bo.open(file, A);
-  assert.deepEqual(again.ids, truth);
-  assert.deepEqual(idsOf(file), truth);
+  rewrite(file, (l) => l.pop());
+  assert.ok(bo.verify(file).problems.some((p) => /file on disk differs/.test(p)));
+  bo.open(file, A);
+  assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'outside', 'open'], 'the edit is now an outside change by unknown: traced, not hidden');
+  assert.equal(logLines(file)[1].actor, 'unknown');
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
-test('tamper: ids.json two lines behind is not a crash (at most one line can lag): refused', () => {
+test('tamper: a ledger line from the middle removed is not a crash: open refuses, verify names the gap', () => {
   const { file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
-  const f = path.join(docDirOf(file), 'ids.json');
-  const old = fs.readFileSync(f);
   bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: 'one' }, A);
-  bo.edit(doc, { op: 'replace', chunk: doc.ids[4].id, text: 'two' }, A);
-  fs.writeFileSync(f, old);
-  refused(file, () => bo.open(file, A), /ids\.json does not match the log/);
-  assert.ok(bo.verify(file).problems.includes('ids.json root differs from last logged root_after'));
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: 'two' }, A);
+  rewrite(file, (l) => l.splice(1, 1));
+  refused(file, () => bo.open(file, A), /ledger does not replay/);
+  assert.ok(bo.verify(file).problems.some((p) => /seq is 2, expected 1/.test(p)));
 });

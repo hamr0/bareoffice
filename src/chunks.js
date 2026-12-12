@@ -33,6 +33,17 @@ export function applyChanges(ids, changes) {
   return out;
 }
 
+/**
+ * The chunk list a ledger describes: its first line's list, then every line's changes. Throws when a line does not fit.
+ * @param {import('./types.js').LogLine[]} lines
+ * @returns {import('./types.js').Chunk[]}
+ */
+export function replay(lines) {
+  let ids = /** @type {import('./types.js').Chunk[]} */ (lines[0].signed.ids).map((x) => ({ id: x.id, h: x.h }));
+  for (const l of lines.slice(1)) if (l.signed.changes.length) ids = applyChanges(ids, l.signed.changes);
+  return ids;
+}
+
 /** Longest common subsequence of two hash lists, as matched [i, j] pairs. Too big a table: no matches (all positional). */
 function lcs(/** @type {string[]} */ a, /** @type {string[]} */ b) {
   const w = b.length + 1;

@@ -1,7 +1,8 @@
-// The audit store: signing key, atomic writes, the signed hash-chained log, the objects folder.
-// Layout (PRD section 3): <home>/key (0600), <home>/key.pub, <home>/paths.json,
-// <home>/<doc-id>/<basename>.jsonl, <home>/<doc-id>/ids.json, <home>/<doc-id>/objects/<sha256>.
-import { randomBytes, generateKeyPairSync, createPrivateKey, createPublicKey, sign } from 'node:crypto';
+// The audit store. bareoffice writes exactly three kinds of file besides the document itself:
+//   <home>/<absolute path of the document, mirrored>.jsonl   one signed hash-chained ledger per document
+//   <home>/key (0600) and <home>/key.pub                      the operator's signing key
+// Nothing else: no index, no ID cache, no object folder, no repair log. (PRD section 3.)
+import { generateKeyPairSync, createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sha } from './merkle.js';
@@ -9,12 +10,13 @@ import { storeHome } from './guard.js';
 
 /**
  * Write a file atomically: temp file next to it, then rename. A failure leaves no temp file behind.
+ * The temp name is fixed, so open() can remove one a hard kill left behind.
  * @param {string} p
  * @param {string|Buffer} data
  * @param {number} [mode]
  */
 export function writeAtomic(p, data, mode = 0o644) {
-  const tmp = `${p}.${process.pid}.tmp`;
+  const tmp = tempName(p);
   try {
     fs.writeFileSync(tmp, data, { mode });
     fs.renameSync(tmp, p);
@@ -24,19 +26,25 @@ export function writeAtomic(p, data, mode = 0o644) {
   }
 }
 
-/** @param {string} p @param {any} dflt */
-export const readJson = (p, dflt) => (fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : dflt);
+/** @param {string} p */
+export const tempName = (p) => `${p}.bareoffice.tmp`;
 
 // ---------- signing key ----------
+/** True when any ledger lives under `dir`: signed work exists, so a lost key must never be replaced. @param {string} dir */
+function holdsLedgers(dir) {
+  if (!fs.existsSync(dir)) return false;
+  return fs.readdirSync(dir, { withFileTypes: true }).some((e) => (e.isDirectory() ? holdsLedgers(path.join(dir, e.name)) : e.name.endsWith('.jsonl')));
+}
+
 /**
  * The operator's ed25519 key. A first use in an empty store makes one; a store that already holds signed
- * work (paths.json or key.pub exist) NEVER gets a new key, because that would orphan every signed line.
+ * work (key.pub or any ledger exists) NEVER gets a new key, because that would orphan every signed line.
  */
 export function signingKey() {
   const home = storeHome();
   const kp = path.join(home, 'key');
   if (!fs.existsSync(kp)) {
-    if (fs.existsSync(path.join(home, 'paths.json')) || fs.existsSync(`${kp}.pub`)) {
+    if (fs.existsSync(`${kp}.pub`) || holdsLedgers(home)) {
       throw new Error('signing key missing from an existing store: restore it, do not regenerate');
     }
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -54,56 +62,34 @@ export function publicKey() {
   return fs.existsSync(f) ? createPublicKey(fs.readFileSync(f)) : null;
 }
 
-// ---------- paths.json: real path -> doc-id ----------
-const DOC_ID = /^[0-9a-f]{12}$/;
-const pathsFile = () => path.join(storeHome(), 'paths.json');
-
+// ---------- the ledger ----------
 /**
- * The store folder of a known document, or null. The id comes from paths.json, so it is checked before it joins a path.
- * @param {string} real
+ * Where a document's ledger lives: its absolute path, mirrored under the store home. A Windows drive letter
+ * becomes a folder (`C:/x/a.docx` -> `C/x/a.docx`), a UNC share goes under `UNC/`.
+ * @param {string} real the guarded, resolved path of the document
  */
-export function docDir(real) {
-  const id = readJson(pathsFile(), {})[real];
-  if (id === undefined) return null;
-  if (typeof id !== 'string' || !DOC_ID.test(id)) throw new Error('paths.json holds a bad document id');
-  return path.join(storeHome(), id);
+export function ledgerPath(real) {
+  const p = real.replace(/\\/g, '/');
+  const win = /^([A-Za-z]):\/(.*)$/.exec(p);
+  const unc = /^\/\/(.*)$/.exec(p);
+  const rel = win ? `${win[1]}/${win[2]}` : unc ? `UNC/${unc[1]}` : p.replace(/^\/+/, '');
+  return path.join(storeHome(), `${rel}.jsonl`);
 }
 
-/** Give a document an ID, remember it, make its folder. @param {string} real */
-export function registerDoc(real) {
-  const map = readJson(pathsFile(), {});
-  const id = randomBytes(6).toString('hex');
-  fs.mkdirSync(path.join(storeHome(), id), { recursive: true });
-  writeAtomic(pathsFile(), JSON.stringify({ ...map, [real]: id }));
-  return path.join(storeHome(), id);
-}
+/** The canonical form of the signed part: fixed key order, so a parse and re-stringify gives the same bytes. @param {import('./types.js').Signed} s */
+export const canon = (s) => JSON.stringify(s);
 
-// ---------- objects: chunk text under its hash (deletable: the log only holds hashes) ----------
-/** @param {string} dir @param {string[]} texts */
-export function storeObjects(dir, texts) {
-  fs.mkdirSync(path.join(dir, 'objects'), { recursive: true });
-  for (const t of texts) {
-    const f = path.join(dir, 'objects', sha(t));
-    if (!fs.existsSync(f)) fs.writeFileSync(f, t);
-  }
-}
+/** What the next line's `prev` points at: the signed part and its signature, never the text. @param {import('./types.js').LogLine} l */
+export const lineHash = (l) => `sha256:${sha(canon(l.signed) + l.sig)}`;
 
-/** Text for a `sha256:<hex>` hash, or null (no hash, redacted, or not a well-formed hash). */
-export function readObject(/** @type {string} */ dir, /** @type {string|null} */ h) {
-  if (typeof h !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(h)) return null;
-  const f = path.join(dir, 'objects', h.slice(7));
-  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null;
-}
-
-// ---------- the log ----------
-/** @param {string} dir @param {string} file the document's path */
-export const logFile = (dir, file) => path.join(dir, `${path.basename(file)}.jsonl`);
+/** Text map for a ledger line: every string under its own hash. @param {string[]} texts */
+export const textMap = (texts) => Object.fromEntries(texts.map((t) => [`sha256:${sha(t)}`, t]));
 
 /**
- * The log's lines, and whether it ends in a torn (unterminated) line, i.e. a crash in the middle of an append.
+ * The ledger's raw lines, and whether it ends in a torn (unterminated) line, i.e. a crash in the middle of an append.
  * @param {string} p
  */
-export function readLog(p) {
+export function readLedger(p) {
   const raw = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
   const lines = raw.split('\n');
   const torn = lines.pop() ?? '';
@@ -111,44 +97,47 @@ export function readLog(p) {
 }
 
 /**
- * Crash repair for the log, run by open(). A torn tail that is a complete JSON line just lacks its newline: finish
- * it (verify still checks its signature). Any other tail is unsigned debris: move it to torn.log and cut it off.
- * @param {string} dir @param {string} p
+ * Crash repair, run by open(). A torn tail that is a complete JSON line just lacks its newline: finish it
+ * (verify still checks its signature). Any other tail is a half-written line: cut it off. What is lost is that
+ * fragment only; its edit was never applied, because the file is replaced only after the line is complete.
+ * @param {string} p
  */
-export function repairTornTail(dir, p) {
-  const { torn } = readLog(p);
+export function repairTornTail(p) {
+  const { torn } = readLedger(p);
   if (!torn) return;
   let whole = false;
-  try { whole = typeof JSON.parse(torn).seq === 'number'; } catch { /* debris */ }
-  if (whole) { fs.appendFileSync(p, '\n'); return; }
-  fs.appendFileSync(path.join(dir, 'torn.log'), `${torn}\n`);
-  fs.truncateSync(p, fs.statSync(p).size - Buffer.byteLength(torn));
+  try { whole = typeof JSON.parse(torn).signed.seq === 'number'; } catch { /* debris */ }
+  if (whole) fs.appendFileSync(p, '\n');
+  else fs.truncateSync(p, fs.statSync(p).size - Buffer.byteLength(torn));
 }
 
 /**
- * The log's last raw line and its parsed form (both null for an empty log). Throws when the tail is torn, or when it is
- * not where the caller thinks (`rootBefore` is not its root_after): the caller holds a stale handle.
- * @param {string} dir @param {string} file the document's path @param {string} rootBefore
+ * The last line, parsed (null for an empty ledger). Throws when the tail is torn, or when it is not where the
+ * caller thinks (`rootBefore` is not its root_after): the caller holds a stale handle.
+ * @param {string} p @param {string} rootBefore
+ * @returns {import('./types.js').LogLine|null}
  */
-export function checkTail(dir, file, rootBefore) {
-  const { lines, torn } = readLog(logFile(dir, file));
-  if (torn) throw new Error('log ends in a torn line: open the file again to repair it');
-  const raw = lines.length ? lines[lines.length - 1] : null;
-  const last = raw ? JSON.parse(raw) : null;
-  if (last && last.root_after !== rootBefore) throw new Error('log moved on since this document was opened: open it again');
-  return { raw, last };
+export function checkTail(p, rootBefore) {
+  const { lines, torn } = readLedger(p);
+  if (torn) throw new Error('ledger ends in a torn line: open the file again to repair it');
+  const last = lines.length ? JSON.parse(lines[lines.length - 1]) : null;
+  if (last && last.signed.root_after !== rootBefore) throw new Error('ledger moved on since this document was opened: open it again');
+  return last;
 }
 
 /**
- * The only writer of log lines. Key order is fixed; the signature covers the line without `sig`.
- * @param {string} dir @param {string} file the document's path
- * @param {{actor: string, op: string, changes: import('./types.js').Change[], rootBefore: string, rootAfter: string, fileAfter: string}} line
+ * The only writer of ledger lines. Without `first` the line extends the chain; with it, the ledger must be empty
+ * and the line becomes seq 0, carrying the document's path and its initial chunk list.
+ * @param {string} p the ledger
+ * @param {{actor: string, op: string, changes: import('./types.js').Change[], text: Record<string,string>, rootBefore: string, rootAfter: string, fileAfter: string, first?: {path: string, ids: import('./types.js').Chunk[]}}} line
  */
-export function appendLine(dir, file, line) {
-  const { raw, last } = checkTail(dir, file, line.rootBefore);
-  const body = {
-    seq: last ? last.seq + 1 : 1,
-    prev: raw ? `sha256:${sha(raw)}` : null,
+export function appendLine(p, line) {
+  const last = checkTail(p, line.rootBefore);
+  if (!line.first !== !!last) throw new Error('internal error: a first line needs an empty ledger, any other line a non-empty one');
+  /** @type {import('./types.js').Signed} */
+  const signed = {
+    seq: last ? last.signed.seq + 1 : 0,
+    prev: last ? lineHash(last) : null,
     ts: new Date().toISOString(),
     actor: line.actor,
     op: line.op,
@@ -156,7 +145,22 @@ export function appendLine(dir, file, line) {
     root_before: line.rootBefore,
     root_after: line.rootAfter,
     file_after: line.fileAfter,
+    ...line.first,
   };
-  const sig = sign(null, Buffer.from(JSON.stringify(body)), signingKey()).toString('base64');
-  fs.appendFileSync(logFile(dir, file), `${JSON.stringify({ ...body, sig: `ed25519:${sig}` })}\n`);
+  const sig = `ed25519:${sign(null, Buffer.from(canon(signed)), signingKey()).toString('base64')}`;
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.appendFileSync(p, `${JSON.stringify({ signed, sig, text: line.text })}\n`, { mode: 0o600 });
+}
+
+/**
+ * The text behind a hash, searched newest line first, or null (never stored, redacted, or an entry that no longer matches).
+ * @param {import('./types.js').LogLine[]} lines @param {string|null} h `sha256:<hex>`
+ */
+export function findText(lines, h) {
+  if (typeof h !== 'string') return null;
+  for (let k = lines.length - 1; k >= 0; k -= 1) {
+    const t = lines[k].text?.[h];
+    if (typeof t === 'string' && `sha256:${sha(t)}` === h) return t;
+  }
+  return null;
 }

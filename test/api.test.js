@@ -1,10 +1,10 @@
-// Public API edges: actor, macro files, size cap, store ids and hashes read back from disk, key handling.
+// Public API edges: actor, macro files, size cap, ledger text and hashes read back from disk, key handling, redaction.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as bo from '../src/index.js';
-import { A, sandbox, fixture, refused, docXml, docDirOf, logPath, logLines, miniDocx } from './helpers.js';
+import { A, sha, sandbox, fixture, refused, docXml, logPath, rawLines, filesUnder, miniDocx } from './helpers.js';
 
 test('actor: required, a non-empty string, and never "unknown" (that name is reserved for outside lines)', () => {
   const { file } = sandbox(fixture('fixture'));
@@ -70,14 +70,16 @@ test('insertBefore, insertAfter and delete work and keep the chain valid; an ins
   assert.deepEqual(bo.open(file, A).ids.map((x) => x.h).length, 3);
 });
 
-test('history: a tampered log line cannot make it read files outside objects/ (hash shape is checked)', () => {
+const write = (file, lines) => fs.writeFileSync(logPath(file), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+
+test('history: a tampered hash in a ledger line finds no text, and verify flags the line', () => {
   const { file, home } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
   bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: 'one' }, A);
-  const lines = logLines(file);
-  lines[1].changes[0].before = 'sha256:../../key';
-  lines[1].changes[0].after = 'sha256:../../key.pub';
-  fs.writeFileSync(logPath(file), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+  const lines = rawLines(file);
+  lines[1].signed.changes[0].before = 'sha256:../../key';
+  lines[1].signed.changes[0].after = 'sha256:../../key.pub';
+  write(file, lines);
   const h = bo.history(file, doc.ids[3].id);
   assert.equal(h[0].changes[0].before_text, null);
   assert.equal(h[0].changes[0].after_text, null);
@@ -85,35 +87,103 @@ test('history: a tampered log line cannot make it read files outside objects/ (h
   assert.equal(bo.verify(file).ok, false, 'and verify flags the edited line');
 });
 
-test('store ids: a tampered paths.json id cannot point the store at another folder', () => {
-  const { file, home } = sandbox(fixture('fixture'));
+test('ledger path: a ledger moved under another document\'s name is flagged (its first line names its own path)', () => {
+  const { dir, file } = sandbox(fixture('fixture'));
+  const other = path.join(dir, 'other.docx');
+  fs.copyFileSync(fixture('fixture'), other);
   bo.open(file, A);
-  const f = path.join(home, 'paths.json');
-  const map = JSON.parse(fs.readFileSync(f, 'utf8'));
-  map[file] = '../../..';
-  fs.writeFileSync(f, JSON.stringify(map));
-  assert.throws(() => bo.open(file, A), /bad document id/);
-  assert.throws(() => bo.verify(file), /bad document id/);
+  bo.open(other, A);
+  fs.copyFileSync(logPath(file), logPath(other)); // other's ledger replaced by doc's
+  const v = bo.verify(other);
+  assert.equal(v.ok, false);
+  assert.ok(v.problems.some((p) => /first line must be an open line for/.test(p)), v.problems.join('|'));
 });
 
-test('objects are redactable: deleting one keeps the log valid and history shows null', () => {
+test('redaction: blanking or removing a text entry keeps the ledger valid, reports it as redacted, and history shows null', () => {
   const { file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
   bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: 'secret words' }, A);
-  fs.rmSync(path.join(docDirOf(file), 'objects'), { recursive: true });
-  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  const key = `sha256:${sha('secret words')}`;
+  const lines = rawLines(file);
+  assert.equal(lines[1].text[key], 'secret words');
+  // blank one entry
+  lines[1].text[key] = '';
+  write(file, lines);
+  let v = bo.verify(file);
+  assert.equal(v.ok, true, v.problems.join('|'));
+  assert.deepEqual(v.problems, []);
+  assert.deepEqual(v.redacted, [{ line: 2, hash: key }]);
   assert.equal(bo.history(file)[1].changes[0].after_text, null);
+  // remove it altogether
+  delete lines[1].text[key];
+  write(file, lines);
+  v = bo.verify(file);
+  assert.deepEqual([v.ok, v.redacted], [true, [{ line: 2, hash: key }]]);
+  // remove every text map: all of it is redacted, nothing else is wrong
+  write(file, lines.map((l) => ({ signed: l.signed, sig: l.sig })));
+  v = bo.verify(file);
+  assert.equal(v.ok, true, v.problems.join('|'));
+  assert.ok(v.redacted.length > doc.ids.length);
+  assert.equal(bo.history(file)[1].changes[0].after_text, null);
+  // and the document still opens and edits
+  const again = bo.open(file, A);
+  bo.edit(again, { op: 'replace', chunk: again.ids[4].id, text: 'after redaction' }, A);
+  assert.equal(bo.verify(file).ok, true);
 });
 
-test('two documents with the same name in different folders get separate logs', () => {
+test('redaction is not a licence: a text entry that does not match its hash fails verify as tampering', () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: 'secret words' }, A);
+  const key = `sha256:${sha('secret words')}`;
+  const lines = rawLines(file);
+  lines[1].text[key] = 'secret word5';
+  write(file, lines);
+  const v = bo.verify(file);
+  assert.equal(v.ok, false);
+  assert.deepEqual(v.problems.length, 1, v.problems.join('|'));
+  assert.match(v.problems[0], /line 2: text does not match its hash sha256:[0-9a-f]{8}.* \(tampered\)/);
+  assert.equal(v.redacted, undefined);
+  assert.equal(bo.history(file)[1].changes[0].after_text, null, 'a wrong text is never returned');
+});
+
+test('a text entry under a key that is not a hash fails verify', () => {
+  const { file } = sandbox(fixture('fixture'));
+  bo.open(file, A);
+  const lines = rawLines(file);
+  lines[0].text['../../key'] = 'x';
+  write(file, lines);
+  const v = bo.verify(file);
+  assert.equal(v.ok, false);
+  assert.ok(v.problems.some((p) => /line 1: text key is not a hash/.test(p)), v.problems.join('|'));
+});
+
+test('files: after open, edit and cite the store holds the key, key.pub and ONE ledger, and the doc folder holds only the doc', () => {
+  const { dir, file, home } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: 'one' }, A);
+  bo.cite(doc, doc.ids[3].id, A);
+  bo.edit(doc, { op: 'insertAfter', chunk: doc.ids[3].id, text: 'two' }, A);
+  bo.open(file, A);
+  assert.deepEqual(filesUnder(home), ['key', 'key.pub', `${file.slice(1)}.jsonl`].sort());
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store'], 'no temp or side file next to the document');
+  assert.equal(fs.statSync(path.join(home, 'key')).mode & 0o777, 0o600);
+});
+
+test('two documents with the same name in different folders get separate ledgers, named by their mirrored paths', () => {
   const { dir, file } = sandbox(fixture('fixture'));
   const sub = path.join(dir, 'sub');
   fs.mkdirSync(sub);
   const other = path.join(sub, 'doc.docx');
   fs.copyFileSync(fixture('special'), other);
   bo.open(file, A); bo.open(other, A);
-  assert.notEqual(docDirOf(file), docDirOf(other));
+  assert.notEqual(logPath(file), logPath(other));
+  assert.ok(logPath(other).endsWith(`${path.join('sub', 'doc.docx')}.jsonl`));
+  assert.equal(filesUnder(process.env.BAREOFFICE_HOME).filter((f) => f.endsWith('.jsonl')).length, 2);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
   assert.deepEqual(bo.verify(other), { ok: true, problems: [] });
+  assert.equal(rawLines(file)[0].signed.path, file);
+  assert.equal(rawLines(other)[0].signed.path, other);
 });
 
 test('checkCite never throws on a malformed citation', () => {

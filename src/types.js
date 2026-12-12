@@ -9,9 +9,11 @@
  */
 
 /**
- * @typedef {object} LogLine
+ * The part of a ledger line that is chained and signed. The first line (seq 0, op `open`) also carries the
+ * document's real path and the full initial chunk list.
+ * @typedef {object} Signed
  * @property {number} seq
- * @property {string|null} prev sha256 of the previous raw line
+ * @property {string|null} prev sha256 of the previous line's signed part + sig
  * @property {string} ts
  * @property {string} actor
  * @property {string} op open | cite | replace | insertAfter | insertBefore | delete | outside
@@ -19,14 +21,21 @@
  * @property {string} root_before
  * @property {string} root_after
  * @property {string} file_after
- * @property {string} [sig]
+ * @property {string} [path]
+ * @property {Chunk[]} [ids]
+ */
+
+/**
+ * One ledger line. `text` is not signed or chained: it maps each before/after hash to its paragraph text, and
+ * can be blanked or removed (redaction) without breaking the chain.
+ * @typedef {{signed: Signed, sig: string, text: Record<string, string>}} LogLine
  */
 
 /**
  * An open document handle. Do not edit its fields; pass it back to edit() and cite().
  * @typedef {object} Doc
  * @property {string} path the resolved real path of the file
- * @property {string} dir this document's folder in the store
+ * @property {string} ledger this document's ledger file in the store
  * @property {string} fileHash sha256 hex of the file as last seen
  * @property {Chunk[]} ids the chunks, in document order
  * @property {boolean} readOnly macro-enabled file: readable, edits refused

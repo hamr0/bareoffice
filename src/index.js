@@ -1,16 +1,15 @@
 // bareoffice Module 0: docx chunks (paragraphs) with stable IDs, an RFC 6962 Merkle root, and a signed
-// hash-chained JSONL log. Public API: open, edit, cite, checkCite, verify, history.
+// hash-chained JSONL ledger, one file per document. Public API: open, edit, cite, checkCite, verify, history.
 import { verify as edVerify } from 'node:crypto';
 import fs from 'node:fs';
-import path from 'node:path';
 import { sha, rootOf, proveChunk, checkCite } from './merkle.js';
 import { guardPath } from './guard.js';
 import { entryData, replaceEntry } from './zip.js';
 import { DOC_XML, loadDocx, paragraphs, replaceText, insertAfter, insertBefore, deleteParagraph } from './docx.js';
-import { newId, diff, applyChanges } from './chunks.js';
+import { newId, diff, applyChanges, replay } from './chunks.js';
 import {
-  writeAtomic, readJson, publicKey, signingKey, docDir, registerDoc, storeObjects, readObject,
-  logFile, readLog, repairTornTail, appendLine, checkTail,
+  writeAtomic, tempName, publicKey, signingKey, ledgerPath, readLedger, repairTornTail, appendLine,
+  canon, lineHash, textMap, findText,
 } from './store.js';
 
 export { checkCite };
@@ -47,38 +46,14 @@ function isMacro(/** @type {import('./zip.js').Zip} */ zip, /** @type {string} *
   return !!ct && entryData(ct).toString('utf8').includes('macroEnabled');
 }
 
-/**
- * Bring ids.json in line with the log's last line, or refuse. WRITE ORDER (Q9, intent first): every change
- * appends its signed log line BEFORE the file is replaced, and ids.json is written last. So a crash can leave
- * exactly one lag, and the log tells us which: ids.json is accepted only if
- *   (a) its root is the last line's root_after (nothing lagged), or
- *   (b) its root is the last line's root_before AND applying that line's own changes to it gives exactly
- *       root_after (an interrupted write: the signed line fully determines the result).
- * Anything else is a hand-edited or corrupt ids.json and is refused. A tamper cannot hide as a crash: it would
- * have to equal a previous signed state, and then (b) rebuilds the right state from the signed line anyway,
- * so the attacker gains nothing. The file is never part of this check: a file that differs from the last
- * line's file_after is handled separately as an `outside` change.
- * @param {string} dir
- * @param {import('./types.js').Chunk[]} ids
- * @param {LogLine} last
- */
-function reconcileIds(dir, ids, last) {
-  const root = rootOf(ids);
-  if (root === last.root_after) return ids;
-  if (last.changes.length && root === last.root_before) {
-    try {
-      const next = applyChanges(ids, last.changes);
-      if (rootOf(next) === last.root_after) {
-        writeAtomic(path.join(dir, 'ids.json'), JSON.stringify(next));
-        return next;
-      }
-    } catch { /* does not fit: fall through to the refusal */ }
-  }
-  throw new Error('ids.json does not match the log: run verify');
+/** The ledger's lines, parsed. A line that is not JSON is reported by verify; open() cannot go on. @param {string} ledger */
+function readLines(ledger) {
+  try { return /** @type {LogLine[]} */ (readLedger(ledger).lines.map((l) => JSON.parse(l))); } catch { throw new Error('ledger has a line that is not valid JSON: run verify'); }
 }
 
 /**
  * Open a docx: assign IDs on first sight, log an `outside` line if the file changed behind our back, then log `open`.
+ * The IDs are never cached: they are the ledger replayed (first line's list, then every line's changes).
  * @param {string} file absolute path
  * @param {{actor: string}} opts
  * @returns {Doc}
@@ -90,37 +65,39 @@ export function open(file, { actor } = /** @type {any} */ ({})) {
   const { zip, paras, hs } = loadDocx(buf);
   const readOnly = isMacro(zip, real);
   signingKey(); // after parsing (a bad file creates nothing), before any write (a missing key fails here)
+  fs.rmSync(tempName(real), { force: true }); // what a hard kill in the middle of an atomic write leaves behind
   const fileHash = sha(buf);
-  let dir = docDir(real);
-  if (dir) repairTornTail(dir, logFile(dir, real));
-  const lines = dir ? readLog(logFile(dir, real)).lines : [];
+  const ledger = ledgerPath(real);
+  repairTornTail(ledger);
+  const lines = readLines(ledger);
   /** @type {Doc} */
-  const doc = { path: real, dir: dir ?? '', fileHash, ids: [], readOnly };
+  const doc = { path: real, ledger, fileHash, ids: [], readOnly };
   if (!lines.length) {
-    // A document with no log line is not initialised yet (a crash before the first line leaves only a spare ids.json).
-    dir ??= registerDoc(real);
-    doc.dir = dir;
     doc.ids = hs.map((h) => ({ id: newId(), h }));
-    storeObjects(dir, paras.map((p) => p.text));
-    writeAtomic(path.join(dir, 'ids.json'), JSON.stringify(doc.ids));
-  } else {
-    const dirNow = /** @type {string} */ (dir);
-    const last = JSON.parse(lines[lines.length - 1]);
-    const known = readJson(path.join(dirNow, 'ids.json'), null);
-    if (!known) throw new Error('ids.json is missing: run verify');
-    doc.ids = reconcileIds(dirNow, known, last);
-    if (`sha256:${fileHash}` !== last.file_after) {
-      const changes = diff(doc.ids, hs);
-      const ids = applyChanges(doc.ids, changes);
-      if (ids.length !== hs.length || ids.some((x, k) => x.h !== hs[k])) throw new Error('internal error: outside diff does not match the file');
-      storeObjects(dirNow, paras.map((p) => p.text));
-      appendLine(dirNow, real, { actor: 'unknown', op: 'outside', changes, rootBefore: rootOf(doc.ids), rootAfter: rootOf(ids), fileAfter: `sha256:${fileHash}` });
-      writeAtomic(path.join(dirNow, 'ids.json'), JSON.stringify(ids));
-      doc.ids = ids;
-    }
+    const root = rootOf(doc.ids);
+    appendLine(ledger, {
+      actor, op: 'open', changes: [], text: textMap(paras.map((p) => p.text)), rootBefore: root, rootAfter: root,
+      fileAfter: `sha256:${fileHash}`, first: { path: real, ids: doc.ids },
+    });
+    return doc;
   }
-  const root = rootOf(doc.ids);
-  appendLine(doc.dir, real, { actor, op: 'open', changes: [], rootBefore: root, rootAfter: root, fileAfter: `sha256:${fileHash}` });
+  const last = lines[lines.length - 1];
+  /** @type {import('./types.js').Chunk[]|null} */ let ids = null;
+  try { ids = replay(lines); } catch { /* reported below */ }
+  if (!ids || rootOf(ids) !== last.signed.root_after) throw new Error('ledger does not replay to its last root: run verify');
+  if (`sha256:${fileHash}` !== last.signed.file_after) {
+    const changes = diff(ids, hs);
+    const next = applyChanges(ids, changes);
+    if (next.length !== hs.length || next.some((x, k) => x.h !== hs[k])) throw new Error('internal error: outside diff does not match the file');
+    const now = new Map(hs.map((h, k) => [`sha256:${h}`, paras[k].text]));
+    /** @type {Record<string,string>} */ const text = {};
+    for (const c of changes) for (const h of [c.before, c.after]) if (h) { const t = now.get(h) ?? findText(lines, h); if (t !== null && t !== undefined) text[h] = t; }
+    appendLine(ledger, { actor: 'unknown', op: 'outside', changes, text, rootBefore: rootOf(ids), rootAfter: rootOf(next), fileAfter: `sha256:${fileHash}` });
+    ids = next;
+  }
+  doc.ids = ids;
+  const root = rootOf(ids);
+  appendLine(ledger, { actor, op: 'open', changes: [], text: {}, rootBefore: root, rootAfter: root, fileAfter: `sha256:${fileHash}` });
   return doc;
 }
 
@@ -132,7 +109,8 @@ function assertFresh(/** @type {Doc} */ doc) {
 }
 
 /**
- * Edit one chunk in place. Write order is intent first (see reconcileIds): objects, signed log line, file, ids.json.
+ * Edit one chunk in place. Write order is intent first: the signed ledger line, then the file (atomic). The line is
+ * the intent; if the file never follows, the next open() logs the difference as `outside`.
  * @param {Doc} doc
  * @param {Op} op
  * @param {{actor: string}} opts
@@ -151,19 +129,23 @@ export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
   };
   /** @type {string} */ let next;
   /** @type {import('./types.js').Change} */ let change;
+  /** @type {string[]} */ let texts;
   const old = (/** @type {number} */ i) => `sha256:${doc.ids[i].h}`;
   if (op.op === 'replace') {
     const i = at(op.chunk);
     next = replaceText(xml, paras[i], op.text);
     change = { chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: `sha256:${sha(op.text)}` };
+    texts = [paras[i].text, op.text];
   } else if (op.op === 'insertAfter' || op.op === 'insertBefore') {
     const i = at(op.chunk);
     next = (op.op === 'insertAfter' ? insertAfter : insertBefore)(xml, paras[i], op.text);
     change = { chunk: newId(), addr: `p:${(op.op === 'insertAfter' ? i + 1 : i) + 1}`, before: null, after: `sha256:${sha(op.text)}` };
+    texts = [op.text];
   } else if (op.op === 'delete') {
     const i = at(op.chunk);
     next = deleteParagraph(xml, paras[i]);
     change = { chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: null };
+    texts = [paras[i].text];
   } else throw new Error(`unknown op: ${/** @type {any} */ (op).op}`);
   if (next === xml) throw new Error('edit changes nothing');
   const ids = applyChanges(doc.ids, [change]);
@@ -172,9 +154,7 @@ export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
   if (after.length !== ids.length || after.some((h, k) => h !== ids[k].h)) throw new Error('edit would not apply cleanly: refused');
   const out = replaceEntry(zip, DOC_XML, Buffer.from(next, 'utf8'));
   const rootBefore = rootOf(doc.ids);
-  checkTail(doc.dir, doc.path, rootBefore); // refuse a stale handle before anything is written
-  if ('text' in op) storeObjects(doc.dir, [op.text]);
-  appendLine(doc.dir, doc.path, { actor, op: op.op, changes: [change], rootBefore, rootAfter: rootOf(ids), fileAfter: `sha256:${sha(out)}` });
+  appendLine(doc.ledger, { actor, op: op.op, changes: [change], text: textMap(texts), rootBefore, rootAfter: rootOf(ids), fileAfter: `sha256:${sha(out)}` });
   try {
     writeAtomic(doc.path, out, fs.statSync(doc.path).mode & 0o777);
   } catch (e) {
@@ -182,11 +162,6 @@ export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
   }
   doc.ids = ids;
   doc.fileHash = sha(out);
-  try {
-    writeAtomic(path.join(doc.dir, 'ids.json'), JSON.stringify(ids));
-  } catch (e) {
-    throw new Error(`edit is applied and logged but ids.json could not be written (${/** @type {Error} */ (e).message}): the next write or open heals it`);
-  }
 }
 
 /**
@@ -198,83 +173,103 @@ export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
  */
 export function cite(doc, chunkId, { actor } = /** @type {any} */ ({})) {
   checkActor(actor);
-  assertFresh(doc);
+  const buf = assertFresh(doc);
   const index = doc.ids.findIndex((x) => x.id === chunkId);
   if (index < 0) throw new Error(`no such chunk: ${chunkId}`);
   const proof = proveChunk(doc.ids, index);
-  appendLine(doc.dir, doc.path, {
+  appendLine(doc.ledger, {
     actor, op: 'cite', changes: [{ chunk: chunkId, addr: `p:${index + 1}`, before: proof.chunk_hash, after: proof.chunk_hash }],
-    rootBefore: proof.doc_root, rootAfter: proof.doc_root, fileAfter: `sha256:${doc.fileHash}`,
+    text: textMap([loadDocx(buf).paras[index].text]), rootBefore: proof.doc_root, rootAfter: proof.doc_root, fileAfter: `sha256:${doc.fileHash}`,
   });
   return proof;
 }
 
 /**
- * Replay the log and the file. Reads only; never throws on a damaged document, it reports.
+ * Replay the ledger and check it against the file. Reads only; never throws on a damaged document, it reports.
+ * A blanked or removed `text` entry is redaction, not tampering: it is listed in `redacted`, and `ok` stays true.
+ * A `text` entry that does not hash to its key is tampering.
  * @param {string} file absolute path
- * @returns {{ok: boolean, problems: string[]}}
+ * @returns {{ok: boolean, problems: string[], redacted?: {line: number, hash: string}[]}}
  */
 export function verify(file) {
   /** @type {string[]} */ const problems = [];
+  /** @type {{line: number, hash: string}[]} */ const redacted = [];
   const real = guardPath(file);
-  const dir = docDir(real);
-  if (!dir) return { ok: false, problems: ['no log for this file'] };
-  const { lines, torn } = readLog(logFile(dir, real));
-  if (torn) problems.push('log ends in a torn line (interrupted append): open the file again to repair it');
+  const ledger = ledgerPath(real);
+  if (!fs.existsSync(ledger)) return { ok: false, problems: ['no log for this file'] };
+  const { lines, torn } = readLedger(ledger);
+  if (torn) problems.push('ledger ends in a torn line (interrupted append): open the file again to repair it');
   const pub = publicKey();
   if (!pub) problems.push('key.pub missing');
-  /** @type {LogLine|null} */ let prev = null; let prevRaw = null;
+  /** @type {LogLine|null} */ let prev = null;
+  /** @type {import('./types.js').Chunk[]|null} */ let ids = null; // the ledger replayed so far; null once it stops fitting
   lines.forEach((raw, n) => {
-    let o;
-    try { o = JSON.parse(raw); } catch { problems.push(`line ${n + 1}: not valid JSON`); prev = null; prevRaw = raw; return; }
-    if (o.seq !== n + 1) problems.push(`line ${n + 1}: seq is ${o.seq}, expected ${n + 1} (line missing or reordered)`);
-    const wantPrev = prevRaw === null ? null : `sha256:${sha(prevRaw)}`;
-    if (o.prev !== wantPrev) problems.push(`line ${n + 1}: prev hash does not match the line before (chain broken)`);
-    if (prev && o.root_before !== prev.root_after) problems.push(`line ${n + 1}: root_before is not the previous root_after`);
-    const { sig, ...body } = o;
-    const ok = pub && typeof sig === 'string' && sig.startsWith('ed25519:')
-      && edVerify(null, Buffer.from(JSON.stringify(body)), pub, Buffer.from(sig.slice(8), 'base64'));
-    if (!ok) problems.push(`line ${n + 1}: bad signature`);
-    prev = o; prevRaw = raw;
+    const at = `line ${n + 1}`;
+    /** @type {LogLine} */ let o;
+    try { o = JSON.parse(raw); } catch { problems.push(`${at}: not valid JSON`); prev = null; ids = null; return; }
+    const s = o?.signed;
+    if (!s || typeof s !== 'object' || typeof o.sig !== 'string' || !Array.isArray(s.changes)) { problems.push(`${at}: malformed (no signed part, signature or changes)`); prev = null; ids = null; return; }
+    if (s.seq !== n) problems.push(`${at}: seq is ${s.seq}, expected ${n} (line missing or reordered)`);
+    if (s.prev !== (prev ? lineHash(prev) : null)) problems.push(`${at}: prev hash does not match the line before (chain broken)`);
+    if (prev && s.root_before !== prev.signed.root_after) problems.push(`${at}: root_before is not the previous root_after`);
+    const ok = pub && o.sig.startsWith('ed25519:') && edVerify(null, Buffer.from(canon(s)), pub, Buffer.from(o.sig.slice(8), 'base64'));
+    if (!ok) problems.push(`${at}: bad signature`);
+    // the chunk list: the first line carries it, every later line changes it, and the root says whether that fits
+    const changed = s.changes.some((c) => c.before !== c.after);
+    try {
+      if (n === 0) {
+        if (s.op !== 'open' || s.path !== real || !Array.isArray(s.ids)) problems.push(`${at}: the first line must be an open line for ${real}`);
+        ids = /** @type {import('./types.js').Chunk[]} */ (s.ids).map((x) => ({ id: x.id, h: x.h }));
+      } else if (ids) ids = applyChanges(ids, s.changes);
+      if (ids && (n === 0 || changed) && rootOf(ids) !== s.root_after) problems.push(`${at}: the chunk list does not hash to root_after`);
+    } catch { problems.push(`${at}: its changes do not fit the chunk list`); ids = null; }
+    if (n > 0 && !changed && s.root_after !== s.root_before) problems.push(`${at}: root changed with no change`);
+    // text: not signed. Mismatch = tampering; blank or missing = redaction
+    const text = o.text ?? {};
+    if (typeof text !== 'object' || Array.isArray(text)) problems.push(`${at}: text is not a map`);
+    else {
+      for (const [k, v] of Object.entries(text)) {
+        if (!/^sha256:[0-9a-f]{64}$/.test(k)) problems.push(`${at}: text key is not a hash: ${k.slice(0, 20)}`);
+        else if (typeof v === 'string' && `sha256:${sha(v)}` === k) continue;
+        else if (v === '' || v === null) redacted.push({ line: n + 1, hash: k });
+        else problems.push(`${at}: text does not match its hash ${k.slice(0, 19)} (tampered)`);
+      }
+      const want = [...s.changes.flatMap((c) => [c.before, c.after]), ...(n === 0 && Array.isArray(s.ids) ? s.ids.map((x) => `sha256:${x.h}`) : [])];
+      for (const h of new Set(want)) if (typeof h === 'string' && !(h in text)) redacted.push({ line: n + 1, hash: h });
+    }
+    prev = o;
   });
-  const last = /** @type {LogLine|null} */ (prev);
-  if (!last) { problems.push('log is empty or unreadable at the end'); return { ok: false, problems }; }
+  const last = prev;
+  if (!last) { problems.push('ledger is empty or unreadable at the end'); return { ok: false, problems }; }
+  const lastSigned = /** @type {LogLine} */ (last).signed;
   let buf = null;
   try { buf = readDocFile(real); } catch (e) { problems.push(`file unreadable: ${/** @type {Error} */ (e).message}`); }
-  if (buf && `sha256:${sha(buf)}` !== last.file_after) problems.push('file on disk differs from last logged state (changed outside bareoffice)');
-  const ids = readJson(path.join(dir, 'ids.json'), []);
-  const idsRoot = rootOf(ids);
-  if (idsRoot !== last.root_after) {
-    // An interrupted write (ids.json one line behind) and a hand-edited ids.json are told apart, see reconcileIds.
-    let lag = false;
-    try { lag = !!last.changes.length && idsRoot === last.root_before && rootOf(applyChanges(ids, last.changes)) === last.root_after; } catch { /* not a lag */ }
-    problems.push(lag
-      ? 'ids.json is one log line behind (interrupted write): open the file again to heal it'
-      : 'ids.json root differs from last logged root_after');
-  }
-  if (buf) {
+  if (buf && `sha256:${sha(buf)}` !== lastSigned.file_after) problems.push('file on disk differs from last logged state (changed outside bareoffice)');
+  if (buf && ids) {
     try {
       const { hs } = loadDocx(buf);
-      if (hs.length !== ids.length) problems.push(`file has ${hs.length} paragraphs, ids.json has ${ids.length}`);
-      else if (rootOf(ids.map((/** @type {import('./types.js').Chunk} */ x, /** @type {number} */ k) => ({ id: x.id, h: hs[k] }))) !== last.root_after) problems.push('root recomputed from the file differs from last logged root_after');
+      const now = /** @type {import('./types.js').Chunk[]} */ (ids);
+      if (hs.length !== now.length) problems.push(`file has ${hs.length} paragraphs, the ledger has ${now.length}`);
+      else if (rootOf(now.map((x, k) => ({ id: x.id, h: hs[k] }))) !== lastSigned.root_after) problems.push('root recomputed from the file differs from last logged root_after');
     } catch (e) { problems.push(`file unreadable: ${/** @type {Error} */ (e).message}`); }
   }
-  return { ok: problems.length === 0, problems };
+  return { ok: problems.length === 0, problems, ...(redacted.length ? { redacted } : {}) };
 }
 
 /**
- * The log read back, with before/after texts from objects/ (null when redacted). One chunk, or the whole document.
+ * The ledger read back, with before/after texts from its text maps (null when redacted). One chunk, or the whole document.
  * @param {string} file absolute path
  * @param {string} [chunkId]
  */
 export function history(file, chunkId) {
   const real = guardPath(file);
-  const dir = docDir(real);
-  if (!dir) throw new Error('no log for this file');
-  return readLog(logFile(dir, real)).lines.map((l) => /** @type {LogLine} */ (JSON.parse(l))).map((o) => ({
+  const ledger = ledgerPath(real);
+  if (!fs.existsSync(ledger)) throw new Error('no log for this file');
+  const lines = readLines(ledger);
+  return lines.map((l, k) => ({ o: l.signed, k })).map(({ o, k }) => ({
     seq: o.seq, ts: o.ts, actor: o.actor, op: o.op,
     changes: o.changes.filter((c) => !chunkId || c.chunk === chunkId).map((c) => ({
-      ...c, before_text: readObject(dir, c.before), after_text: readObject(dir, c.after),
+      ...c, before_text: findText([lines[k]], c.before), after_text: findText([lines[k]], c.after),
     })),
   })).filter((e) => !chunkId || e.changes.length);
 }

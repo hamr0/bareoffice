@@ -9,7 +9,7 @@ import path from 'node:path';
 import * as bo from '../src/index.js';
 import { readZip, entryData, replaceEntry } from '../src/zip.js';
 import { paragraphs } from '../src/docx.js';
-import { A, sha, tmp, sandbox, docXml, logPath, logLines, fixture } from './helpers.js';
+import { A, sha, tmp, sandbox, docXml, logPath, logLines, rawLines, fixture } from './helpers.js';
 
 const REAL_DIR = process.env.REAL_DIR;
 const REAL = REAL_DIR ? ['manual', 'dwi', 'arabic', 'resume'].map((n) => path.join(REAL_DIR, `${n}.docx`)).filter((f) => fs.existsSync(f)) : [];
@@ -178,29 +178,30 @@ test('3. tamper is caught', () => {
   // b. delete a middle line
   fs.writeFileSync(lp, `${[lines[0], lines[1], ...lines.slice(3)].join('\n')}\n`);
   assert.equal(bo.verify(file).ok, false);
-  assert.ok(has(/line 3: seq is 4, expected 3/), 'deleted line: seq gap not flagged');
+  assert.ok(has(/line 3: seq is 3, expected 2/), 'deleted line: seq gap not flagged');
   assert.ok(has(/line 3: prev hash/), 'deleted line: chain break not flagged');
 
   // c. append a line (valid chain, valid root) signed with another key
   const last = JSON.parse(lines.at(-1));
   const body = {
-    seq: last.seq + 1, prev: `sha256:${sha(lines.at(-1))}`, ts: new Date().toISOString(), actor: 'agent:evil', op: 'open',
-    changes: [], root_before: last.root_after, root_after: last.root_after, file_after: last.file_after,
+    seq: last.signed.seq + 1, prev: `sha256:${sha(JSON.stringify(last.signed) + last.sig)}`, ts: new Date().toISOString(), actor: 'agent:evil', op: 'open',
+    changes: [], root_before: last.signed.root_after, root_after: last.signed.root_after, file_after: last.signed.file_after,
   };
   const other = generateKeyPairSync('ed25519').privateKey;
-  const forged = JSON.stringify({ ...body, sig: `ed25519:${sign(null, Buffer.from(JSON.stringify(body)), other).toString('base64')}` });
+  const forged = JSON.stringify({ signed: body, sig: `ed25519:${sign(null, Buffer.from(JSON.stringify(body)), other).toString('base64')}`, text: {} });
   fs.writeFileSync(lp, `${good}${forged}\n`);
   const v = bo.verify(file);
-  assert.deepEqual(v.problems, [`line ${last.seq + 1}: bad signature`], 'forged line: exactly the signature problem expected');
+  assert.deepEqual(v.problems, [`line ${last.signed.seq + 2}: bad signature`], 'forged line: exactly the signature problem expected');
   fs.writeFileSync(lp, good);
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 
-  // d. hand-edit ids.json (swap two IDs): the root covers IDs
-  const idsFile = path.join(path.dirname(lp), 'ids.json');
-  const ids = JSON.parse(fs.readFileSync(idsFile, 'utf8'));
-  [ids[0].id, ids[1].id] = [ids[1].id, ids[0].id];
-  fs.writeFileSync(idsFile, JSON.stringify(ids));
-  assert.ok(has(/ids\.json root differs/), 'ids.json edit not flagged');
+  // d. hand-edit the chunk list in the first line (swap two IDs): the root covers IDs, and so does the signature
+  const raw = rawLines(file);
+  [raw[0].signed.ids[0].id, raw[0].signed.ids[1].id] = [raw[0].signed.ids[1].id, raw[0].signed.ids[0].id];
+  fs.writeFileSync(lp, `${raw.map((l) => JSON.stringify(l)).join('\n')}\n`);
+  assert.ok(has(/line 1: the chunk list does not hash to root_after/), 'edited chunk list not flagged against the root');
+  assert.ok(has(/line 1: bad signature/), 'edited chunk list not flagged by the signature');
+  assert.throws(() => bo.open(file, A), /ledger does not replay/, 'open must refuse a ledger whose chunk list was edited');
 });
 
 // ---------------------------------------------------------------- 4. IDs survive
@@ -254,7 +255,7 @@ test('outside diff: deleted, inserted and edited paragraphs keep the right IDs',
   cut(ps[3], '');
   fs.writeFileSync(file, replaceEntry(z, 'word/document.xml', Buffer.from(xml)));
   const again = bo.open(file, A);
-  const out = JSON.parse(fs.readFileSync(logPath(file), 'utf8').trim().split('\n').at(-2));
+  const out = logLines(file).at(-2);
   assert.equal(out.op, 'outside');
   assert.equal(out.changes.length, 3);
   assert.equal(again.ids.length, ids.length);
@@ -275,7 +276,7 @@ test('outside diff: a delete near the top and an insert near the bottom are exac
   xml = xml.slice(0, ps[2].start) + xml.slice(ps[2].end);
   fs.writeFileSync(file, replaceEntry(z, 'word/document.xml', Buffer.from(xml)));
   const again = bo.open(file, A);
-  const out = JSON.parse(fs.readFileSync(logPath(file), 'utf8').trim().split('\n').at(-2));
+  const out = logLines(file).at(-2);
   assert.equal(out.op, 'outside');
   assert.equal(out.changes.length, 2, `expected delete + insert only, got ${out.changes.length}`);
   const del = out.changes.find((c) => c.after === null);

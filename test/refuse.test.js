@@ -1,5 +1,5 @@
 // Module 0 refusal tests: every bad input must fail LOUDLY with a specific error and change nothing
-// (file, log, ids.json, objects/ are compared byte for byte before and after). Also key loss.
+// (file, ledger, key are compared byte for byte before and after). Also key loss.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
