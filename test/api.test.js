@@ -75,8 +75,8 @@ test('history: a tampered log line cannot make it read files outside objects/ (h
   const doc = bo.open(file, A);
   bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: 'one' }, A);
   const lines = logLines(file);
-  lines[1].changes[0].before = 'sha256:../../../key';
-  lines[1].changes[0].after = 'sha256:../../../key.pub';
+  lines[1].changes[0].before = 'sha256:../../key';
+  lines[1].changes[0].after = 'sha256:../../key.pub';
   fs.writeFileSync(logPath(file), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
   const h = bo.history(file, doc.ids[3].id);
   assert.equal(h[0].changes[0].before_text, null);

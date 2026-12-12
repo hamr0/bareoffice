@@ -13,6 +13,7 @@ test('guard: refuses non-strings, empty, ~ and relative paths, with nothing writ
   const { file } = sandbox(fixture('fixture'));
   for (const bad of [undefined, null, 42, {}, '', '~', '~/x.docx', '~root/x.docx', 'doc.docx', './doc.docx', '../doc.docx']) {
     refused(file, () => bo.open(/** @type {any} */ (bad), A), DENIED);
+    if (typeof bad === 'string' && bad !== '' && !bad.startsWith('~')) assert.throws(() => bo.open(bad, A), /must be absolute/, bad);
     assert.throws(() => bo.verify(/** @type {any} */ (bad)), DENIED);
     assert.throws(() => bo.history(/** @type {any} */ (bad)), DENIED);
   }
