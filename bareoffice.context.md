@@ -41,7 +41,7 @@ The full list, with when to use each, signature, how it fails and an example, is
 - `cite(doc, chunk, quote, { actor })` -> `{ doc_root, chunk, chunk_hash, index, size, proof, text, quote }`. Refuses a quote that is not word for word inside the chunk. The ledger line keeps the quote in its `text` part.
 - `checkCite(citation)` -> boolean. Offline and never throws: the quote is inside `text`, `text` hashes to `chunk_hash`, and `proof` leads to `doc_root`. It proves the quote is in a document whose root is `doc_root`; comparing that root with one you trust (a ledger line, a file you hold) is your job.
 - `verify(file)` -> `{ ok, problems, redacted? }`. Replays the ledger: chain, signatures, roots, and that the file on disk matches. Does not throw on a damaged document.
-- `history(file, chunkId?)` -> the timeline with before/after texts (null when redacted).
+- `history(file, chunkId?)` -> the timeline with before/after texts (null when redacted); a cite event also has `quote`, null unless it matches the signed `quote_hash`.
 
 ## Architecture
 
