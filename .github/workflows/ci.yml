@@ -20,3 +20,5 @@ jobs:
       - run: npm run check:primitives
       - run: npm run build:types
       - run: npm test
+      # the demo is a check: it exits non-zero if any of the seven functions misbehaves
+      - run: node examples/demo.js test/fixtures/fixture.docx
