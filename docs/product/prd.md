@@ -60,6 +60,7 @@ Neither one leaves a trail you can trust. You can't tell **which cell or paragra
 | D24 | **Agent-facing docs follow the suite.** `bareoffice.context.md` (the full contract, per LIBRARY_CONVENTIONS) and `primitives.json` (every primitive: when, import, signature, how it fails, example), generated from the JSDoc by a generator copied from mailproof, with a `--check` in CI so it can't drift. Three doors, one engine: the library (import), MCP (tool calls), and these two files (how an agent learns the primitives). (hamr, 2026-12-12) |
 | D25 | **The CLI is for the operator only:** `bareoffice mcp --actor <name>`, `bareoffice verify <file>`, `bareoffice history <file>`. Agents use MCP or the library, never the CLI. (hamr, 2026-12-12) |
 | D26 | **Small ledger rules.** (1) A `cite` line stores the quoted text in its `text` part, redactable like any other text. (2) Store folders are created 0700, ledgers 0600. (3) The one allowed transient file is `<doc>.bareoffice.tmp` during an atomic write; the next `open` removes a leftover. (4) `verify` returns `{ok, problems}` plus `redacted: [{line, hash}]` only when something is redacted; Module 1's CLI uses this shape. (hamr, 2026-12-12) |
+| D27 | **The quote is signed.** A `cite` line's signed part carries `quote_hash`, so the ledger proves which words were quoted, not only which chunk. Swapping the stored quote fails `verify`, like an edit's text. (hamr, 2026-12-12) |
 | D19 | **The history follows a moved or renamed doc.** bareoffice finds the log whose last `file_after` matches the file's hash. (Claude's pick, not objected to; flip if wanted) |
 
 ---
@@ -91,7 +92,7 @@ The mirrored path means two `report.docx` files in different folders never share
 ```
 
    `chunk` is the stable ID. `addr` is the human-readable address at the moment of the edit. Rows and columns each get a stable ID, and a cell's ID is its row ID plus its column ID, so inserting a row doesn't break the history.
-4. `cite(doc, chunkId)` returns `{doc_root, chunk_hash, proof}`. Anyone can check the cited text belongs to that exact version, without trusting the agent.
+4. `find(doc, text)` returns `[{chunk, addr, at}]` (a query, not logged; `open` already logged the read). `cite(doc, chunkId, quote)` refuses a quote not word for word in that chunk, and returns `{doc_root, chunk, chunk_hash, index, size, proof, text, quote}`. `checkCite(c)` checks offline, without the doc or trusting the agent: the quote is inside `text`, `text` hashes to `chunk_hash`, and the proof reaches `doc_root`. The cite line's signed part carries `quote_hash` (D27).
 5. `verify(file)` finds the file's log and replays the whole log and checks four things:
    - every `prev` link holds
    - every signature checks out
