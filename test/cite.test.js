@@ -78,6 +78,7 @@ test('cite line: op cite, before == after, the text part holds the quote and the
   assert.equal(line.op, 'cite');
   assert.equal(line.actor, A.actor);
   assert.equal(line.changes[0].before, line.changes[0].after);
+  assert.equal(line.quote_hash, `sha256:${sha(quote)}`, 'the quote is signed (D27)');
   assert.equal(line.text[`sha256:${sha(quote)}`], quote);
   assert.equal(line.text[`sha256:${sha(text)}`], text);
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
@@ -129,4 +130,84 @@ test('checkCite: every part of the citation matters', () => {
     'quote not a string': { ...c, quote: 5 },
   };
   for (const [why, x] of Object.entries(bad)) assert.equal(bo.checkCite(/** @type {any} */ (x)), false, why);
+});
+
+// D27: the signed part carries quote_hash; the stored quote must match it, or be blank/absent (redaction).
+function citeLine() {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const text = texts(file)[3];
+  const quote = text.slice(0, 11);
+  bo.cite(doc, doc.ids[3].id, quote, A);
+  const lines = rawLines(file);
+  const at = lines.length - 1;
+  const write = () => fs.writeFileSync(logPath(file), `${lines.map((x) => JSON.stringify(x)).join('\n')}\n`);
+  return { file, quote, text, lines, at, write, qk: `sha256:${sha(quote)}` };
+}
+
+test('D27 verify: a quote swapped for other words (key and value both rewritten, old key gone) fails', () => {
+  const { file, lines, at, write, qk } = citeLine();
+  delete lines[at].text[qk];
+  const fake = 'forged words';
+  lines[at].text[`sha256:${sha(fake)}`] = fake;
+  write();
+  const v = bo.verify(file);
+  assert.equal(v.ok, false);
+  assert.ok(v.problems.some((p) => /swapped quote/.test(p)), v.problems.join('|'));
+});
+
+test('D27 verify: a quote added next to the real one, and a changed value under the real key, both fail', () => {
+  const a = citeLine();
+  a.lines[a.at].text[`sha256:${sha('extra')}`] = 'extra';
+  a.write();
+  assert.equal(bo.verify(a.file).ok, false);
+  const b = citeLine();
+  b.lines[b.at].text[b.qk] = 'changed';
+  b.write();
+  assert.equal(bo.verify(b.file).ok, false);
+});
+
+test('D27 verify: blanking or removing the quote is redaction, ok stays true, and it is reported', () => {
+  const a = citeLine();
+  a.lines[a.at].text[a.qk] = '';
+  a.write();
+  assert.deepEqual(bo.verify(a.file), { ok: true, problems: [], redacted: [{ line: a.at + 1, hash: a.qk }] });
+  const b = citeLine();
+  delete b.lines[b.at].text[b.qk];
+  b.write();
+  assert.deepEqual(bo.verify(b.file), { ok: true, problems: [], redacted: [{ line: b.at + 1, hash: b.qk }] });
+});
+
+test('D27 verify: a cite line with no quote_hash, or a bad one, fails (it is signed, so it cannot be added later)', () => {
+  const a = citeLine();
+  delete a.lines[a.at].signed.quote_hash;
+  a.write();
+  const v = bo.verify(a.file);
+  assert.equal(v.ok, false);
+  assert.ok(v.problems.some((p) => /no valid quote_hash/.test(p)), v.problems.join('|'));
+  const b = citeLine();
+  b.lines[b.at].signed.quote_hash = 'nope';
+  b.write();
+  assert.ok(bo.verify(b.file).problems.some((p) => /no valid quote_hash/.test(p)));
+});
+
+test('D27 history: a cite event returns the quote only when it matches quote_hash', () => {
+  const a = citeLine();
+  const ev = (f) => bo.history(f).at(-1);
+  assert.equal(ev(a.file).op, 'cite');
+  assert.equal(ev(a.file).quote, a.quote);
+  assert.equal(bo.history(a.file)[0].quote, undefined, 'only cite events carry a quote');
+  a.lines[a.at].text[a.qk] = 'something else';
+  a.write();
+  assert.equal(ev(a.file).quote, null, 'a changed quote is never returned');
+  a.lines[a.at].text[a.qk] = '';
+  a.write();
+  assert.equal(ev(a.file).quote, null, 'a blanked quote is null');
+  delete a.lines[a.at].text[a.qk];
+  a.write();
+  assert.equal(ev(a.file).quote, null);
+  const swap = `sha256:${sha('forged')}`;
+  a.lines[a.at].text[swap] = 'forged';
+  a.write();
+  assert.equal(ev(a.file).quote, null, 'a swapped-in quote under its own hash is not the signed one');
 });

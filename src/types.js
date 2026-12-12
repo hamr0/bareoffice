@@ -21,6 +21,7 @@
  * @property {string} root_before
  * @property {string} root_after
  * @property {string} file_after
+ * @property {string} [quote_hash] cite lines only: sha256 of the quoted words (D27), so the ledger proves which words were quoted
  * @property {string} [path]
  * @property {Chunk[]} [ids]
  */

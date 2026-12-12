@@ -42,7 +42,7 @@
       "category": "document",
       "when": "You need to know who changed what and when: the whole timeline of the document, or of one chunk by its ID (the ID survives inserts and deletes).",
       "import": "import { history } from 'bareoffice'",
-      "signature": "history(file: string, chunkId?: string) => {seq: number, ts: string, actor: string, op: string, changes: {chunk: string, addr: string, before: string|null, after: string|null, before_text: string|null, after_text: string|null}[]}[]",
+      "signature": "history(file: string, chunkId?: string) => {seq: number, ts: string, actor: string, op: string, quote?: string|null, changes: {chunk: string, addr: string, before: string|null, after: string|null, before_text: string|null, after_text: string|null}[]}[]",
       "fails": "Throws if the path is refused, there is no ledger for the file ('no log for this file'), or a ledger line is not valid JSON (run verify). A redacted text comes back as null, not an error.",
       "example": "for (const e of history('/home/me/work/report.docx', chunkId)) console.log(e.seq, e.actor, e.op, e.changes[0].after_text);"
     },

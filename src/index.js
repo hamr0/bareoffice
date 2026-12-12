@@ -203,7 +203,7 @@ export function find(doc, text) {
 
 /**
  * Prove that an exact quote sits inside one chunk, and that the chunk sits inside this exact version of the document
- * (Merkle proof to the doc root). Logged as a `cite` line (before == after: nothing changed) whose `text` holds the quote.
+ * (Merkle proof to the doc root). Logged as a `cite` line (before == after: nothing changed) whose signed part carries `quote_hash` and whose `text` holds the quote.
  * @when You are about to rely on or hand on a quote from the document: cite it, and give the result to whoever must check it.
  * @fails Throws if the actor is bad, the chunk does not exist, the quote is empty or not a string, the quote is not word for word inside that chunk ("quote is not in that chunk"), or the file changed since `open`. Nothing is logged when it throws.
  * @param {Doc} doc
@@ -227,7 +227,7 @@ export function cite(doc, chunkId, quote, { actor } = /** @type {any} */ ({})) {
   const proof = proveChunk(doc.ids, index);
   appendLine(doc.ledger, {
     actor, op: 'cite', changes: [{ chunk: chunkId, addr: `p:${index + 1}`, before: proof.chunk_hash, after: proof.chunk_hash }],
-    text: textMap([text, quote]), rootBefore: proof.doc_root, rootAfter: proof.doc_root, fileAfter: `sha256:${doc.fileHash}`,
+    text: textMap([text, quote]), rootBefore: proof.doc_root, rootAfter: proof.doc_root, fileAfter: `sha256:${doc.fileHash}`, quoteHash: `sha256:${sha(quote)}`,
   });
   return { ...proof, text, quote };
 }
@@ -254,7 +254,7 @@ export function checkCite(c) {
 /**
  * Replay the ledger and check it against the file. Reads only; never throws on a damaged document, it reports.
  * A blanked or removed `text` entry is redaction, not tampering: it is listed in `redacted`, and `ok` stays true.
- * A `text` entry that does not hash to its key is tampering.
+ * A `text` entry that does not hash to its key is tampering. A `cite` line must carry `quote_hash`, and its text may hold only the chunk and that quote: a swapped quote fails.
  * @when You must know the document and its trail are untouched: before relying on it, after any pause, or when a third party asks. Read only, never changes anything.
  * @fails Does not throw for a damaged document: it returns ok false and names each problem (broken chain, bad signature, a file changed outside bareoffice, a text entry that was altered). It throws only for a path that is refused. With no ledger it returns ok false, 'no log for this file'.
  * @param {string} file absolute path
@@ -307,6 +307,15 @@ export function verify(file) {
         else problems.push(`${at}: text does not match its hash ${k.slice(0, 19)} (tampered)`);
       }
       const want = [...s.changes.flatMap((c) => [c.before, c.after]), ...(n === 0 && Array.isArray(s.ids) ? s.ids.map((x) => `sha256:${x.h}`) : [])];
+      if (s.op === 'cite') {
+        const qh = s.quote_hash;
+        if (typeof qh !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(qh)) problems.push(`${at}: cite line has no valid quote_hash`);
+        else {
+          want.push(qh);
+          const allowed = new Set(want);
+          for (const k of Object.keys(text)) if (!allowed.has(k)) problems.push(`${at}: cite text holds words that are not the signed quote_hash (swapped quote)`);
+        }
+      }
       for (const h of new Set(want)) if (typeof h === 'string' && !(h in text)) redacted.push({ line: n + 1, hash: h });
     }
     prev = o;
@@ -329,12 +338,12 @@ export function verify(file) {
 }
 
 /**
- * The ledger read back, with before/after texts from its text maps (null when redacted). One chunk, or the whole document.
+ * The ledger read back, with before/after texts from its text maps (null when redacted). A `cite` event also carries `quote`: the quoted words, or null when redacted or not matching its signed `quote_hash`. One chunk, or the whole document.
  * @when You need to know who changed what and when: the whole timeline of the document, or of one chunk by its ID (the ID survives inserts and deletes).
  * @fails Throws if the path is refused, there is no ledger for the file ('no log for this file'), or a ledger line is not valid JSON (run verify). A redacted text comes back as null, not an error.
  * @param {string} file absolute path
  * @param {string} [chunkId]
- * @returns {{seq: number, ts: string, actor: string, op: string, changes: {chunk: string, addr: string, before: string|null, after: string|null, before_text: string|null, after_text: string|null}[]}[]}
+ * @returns {{seq: number, ts: string, actor: string, op: string, quote?: string|null, changes: {chunk: string, addr: string, before: string|null, after: string|null, before_text: string|null, after_text: string|null}[]}[]}
  * @example
  * for (const e of history('/home/me/work/report.docx', chunkId)) console.log(e.seq, e.actor, e.op, e.changes[0].after_text);
  */
@@ -345,6 +354,7 @@ export function history(file, chunkId) {
   const lines = readLines(ledger);
   return lines.map((l, k) => ({ o: l.signed, k })).map(({ o, k }) => ({
     seq: o.seq, ts: o.ts, actor: o.actor, op: o.op,
+    ...(o.quote_hash ? { quote: findText([lines[k]], o.quote_hash) } : {}),
     changes: o.changes.filter((c) => !chunkId || c.chunk === chunkId).map((c) => ({
       ...c, before_text: findText([lines[k]], c.before), after_text: findText([lines[k]], c.after),
     })),
