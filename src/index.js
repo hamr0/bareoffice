@@ -265,7 +265,7 @@ export function checkCite(c) {
  * A blanked or removed `text` entry is redaction, not tampering: it is listed in `redacted`, and `ok` stays true.
  * A `text` entry that does not hash to its key is tampering. A `cite` line must carry `quote_hash`, and its text may hold only the chunk and that quote: a swapped quote fails.
  * @when You must know the document and its trail are untouched: before relying on it, after any pause, or when a third party asks. Read only, never changes anything.
- * @fails Does not throw for a damaged document: it returns ok false and names each problem (broken chain, bad signature, a file changed outside bareoffice, a text entry that was altered). It throws for a path that is refused, and 'ledger is busy' if another process holds the write lock for over 2 seconds (it waits for a write in flight rather than report it as a change; it creates no lock and writes nothing, so it works on a read-only store). With no ledger it returns ok false, 'no log for this file'.
+ * @fails Does not throw for a damaged document: it returns ok false and names each problem (broken chain, bad signature, a file changed outside bareoffice (the same message appears when a write was interrupted after its ledger line: open the file again, which records it), a text entry that was altered). It throws for a path that is refused, and 'ledger is busy' if another process holds the write lock for over 2 seconds (it waits for a write in flight rather than report it as a change; it creates no lock and writes nothing, so it works on a read-only store). With no ledger it returns ok false, 'no log for this file'.
  * @param {string} file absolute path
  * @returns {{ok: boolean, problems: string[], redacted?: {line: number, hash: string}[]}}
  * @example
