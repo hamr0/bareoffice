@@ -14,7 +14,8 @@ export const fixture = (name) => path.join(FIXTURES, `${name}.docx`);
 export const A = { actor: 'agent:t' };
 export const sha = (b) => createHash('sha256').update(b).digest('hex');
 export const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'bo-'));
-export const skipRoot = process.getuid?.() === 0 ? { skip: 'root ignores file modes' } : {};
+const noModes = process.getuid?.() === 0 ? 'root ignores file modes' : process.platform === 'win32' ? 'Windows has no POSIX file modes (chmod is a no-op)' : '';
+export const skipRoot = noModes ? { skip: noModes } : {};
 
 /** A fresh store + a private copy of a file (or raw bytes) to work on. */
 export function sandbox(src, name = 'doc.docx') {

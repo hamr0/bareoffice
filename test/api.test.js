@@ -167,10 +167,10 @@ test('files: after open, edit and cite the store holds the key, key.pub and ONE 
   bo.open(file, A);
   assert.deepEqual(filesUnder(home), ['key', 'key.pub', `${path.relative(home, logPath(file)).split(path.sep).join('/')}`].sort());
   assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store'], 'no temp or side file next to the document');
-  assert.equal(fs.statSync(path.join(home, 'key')).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(home, 'key')).mode & 0o777, 0o600); // no POSIX modes on Windows
 });
 
-test('store folders are 0700 and ledgers 0600 (D26): the home and every mirrored folder under it', () => {
+test('store folders are 0700 and ledgers 0600 (D26): the home and every mirrored folder under it', { skip: process.platform === 'win32' && 'Windows has no POSIX file modes' }, () => {
   const { file, home } = sandbox(fixture('fixture'));
   bo.open(file, A);
   const dirs = [home];

@@ -73,7 +73,7 @@ test('guard: dangling symlink, symlink loop and unreadable directory are denied'
   fs.symlinkSync(b, a); fs.symlinkSync(a, b);
   refused(file, () => bo.open(a, A), /ELOOP/);
   refused(file, () => bo.open(path.join(a, 'x.docx'), A), /ELOOP/);
-  if (process.getuid?.() !== 0) {
+  if (process.getuid?.() !== 0 && process.platform !== 'win32') { // root and Windows ignore chmod 000
     const locked = path.join(dir, 'locked');
     fs.mkdirSync(locked);
     fs.writeFileSync(path.join(locked, 'x.docx'), 'x');
