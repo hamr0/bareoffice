@@ -19,6 +19,5 @@ jobs:
       # primitives.json is generated from the JSDoc (D24); the committed file must match.
       - run: npm run check:primitives
       - run: npm run build:types
+      # npm test = unit tests with coverage, then the walk (all seven functions, tamper cases) without the timing section
       - run: npm test
-      # the demo is a check: it exits non-zero if any of the seven functions misbehaves
-      - run: node examples/demo.js test/fixtures/fixture.docx

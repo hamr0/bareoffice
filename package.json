@@ -30,10 +30,9 @@
     "check:primitives": "node scripts/gen-primitives.mjs --check",
     "build:types": "tsc",
     "prepack": "npm run build:types",
-    "test": "node --test \"test/*.test.js\"",
-    "demo": "node examples/demo.js test/fixtures/fixture.docx",
-    "bench": "node examples/bench.js",
-    "release-check": "npm run typecheck && npm run check:primitives && npm test && npm run demo && npm run bench",
+    "test": "node --test --experimental-test-coverage \"test/*.test.js\" && node examples/walk.js --no-bench",
+    "walk": "node examples/walk.js",
+    "release-check": "npm run typecheck && npm run check:primitives && npm test && npm run walk",
     "prepublishOnly": "npm run release-check"
   },
   "license": "Apache-2.0",
