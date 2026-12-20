@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as bo from '../src/index.js';
-import { guardPath } from '../src/guard.js';
+import { guardPath, toSlash } from '../src/guard.js';
+import { ledgerPath } from '../src/store.js';
 import { A, sandbox, fixture, refused, tmp, logPath } from './helpers.js';
 
 const DENIED = /path denied/;
@@ -104,4 +105,29 @@ test('guard: a relative BAREOFFICE_HOME is refused, and a store home that is its
   process.env.BAREOFFICE_HOME = homeLink;
   assert.throws(() => bo.open(path.join(realStore, 'secret'), A), /inside the bareoffice store/);
   assert.throws(() => bo.open(path.join(homeLink, 'secret'), A), /inside the bareoffice store/);
+});
+
+test('guard: on POSIX a backslash is a filename character, so a\\b.docx and a/b.docx are two documents with two ledgers', { skip: process.platform === 'win32' && 'a backslash is a separator on Windows' }, () => {
+  const { dir } = sandbox(fixture('fixture'));
+  fs.mkdirSync(path.join(dir, 'a'));
+  const slash = path.join(dir, 'a', 'b.docx');
+  const back = `${dir}/a\\b.docx`;
+  fs.copyFileSync(fixture('fixture'), slash);
+  fs.copyFileSync(fixture('fixture'), back);
+  const slashBefore = fs.readFileSync(slash);
+  const doc = bo.open(back, A);
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[0].id, text: 'Only the backslash file.' }, A);
+  assert.deepEqual(fs.readFileSync(slash), slashBefore, 'the a/b.docx file was touched through the backslash name');
+  assert.notDeepEqual(fs.readFileSync(back), slashBefore, 'the backslash file did not change');
+  assert.throws(() => bo.history(slash), /no log for this file/, 'a/b.docx shares the ledger of a\\b.docx');
+  assert.ok(fs.existsSync(ledgerPath(fs.realpathSync(back))) && !fs.existsSync(ledgerPath(fs.realpathSync(slash))));
+});
+
+test('ledgerPath and toSlash: a backslash is a separator only when the platform says so; drive and UNC mirror as before', () => {
+  assert.equal(toSlash('C:\\x\\a.docx', true), 'C:/x/a.docx');
+  assert.equal(toSlash('C:\\x\\a.docx', false), 'C:\\x\\a.docx');
+  const home = process.env.BAREOFFICE_HOME;
+  assert.equal(ledgerPath('C:/x/a.docx'), path.join(home, 'C/x/a.docx.jsonl'));
+  assert.equal(ledgerPath('//srv/share/a.docx'), path.join(home, 'UNC/srv/share/a.docx.jsonl'));
+  assert.equal(ledgerPath('/d/a.docx'), path.join(home, 'd/a.docx.jsonl'));
 });

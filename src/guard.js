@@ -2,6 +2,8 @@
 // "nearest existing ancestor + tail" walk) and src/primitives/fs-config.js@30e5904 (the entry rules:
 // a path must be a non-empty string, must not start with "~", must be absolute).
 // Cut down to ONE rule: a path handed to bareoffice must never resolve inside the store home.
+// Local change: a backslash is a path separator only on Windows (toSlash); on POSIX it is an ordinary
+// filename character, so `a\b.docx` and `a/b.docx` are two different files.
 // Gone from the original: scopes, deny lists, the read/write distinction, config caching. The store
 // is closed to reads and writes alike, so there is no mode to pass.
 //
@@ -22,8 +24,15 @@ export function storeHome() {
   return h;
 }
 
+/**
+ * Forward-slash form of a path: `\` is a separator only on Windows; on POSIX it is a filename character.
+ * `win` is a parameter only so a test can reach the Windows branch on any platform.
+ * @param {string} p
+ */
+export const toSlash = (p, win = process.platform === 'win32') => (win ? p.replace(/\\/g, '/') : p);
+
 /** @param {string} p */
-const norm = (p) => path.posix.normalize(p.replace(/\\/g, '/'));
+const norm = (p) => path.posix.normalize(toSlash(p));
 
 /** `p` is `base` itself or a path under `base`; both already normalized. */
 function within(p, base) {

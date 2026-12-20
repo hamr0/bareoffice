@@ -6,7 +6,7 @@ import { generateKeyPairSync, createPrivateKey, createPublicKey, sign } from 'no
 import fs from 'node:fs';
 import path from 'node:path';
 import { sha } from './merkle.js';
-import { storeHome } from './guard.js';
+import { storeHome, toSlash } from './guard.js';
 
 /**
  * Write a file atomically: temp file next to it, then rename. A failure leaves no temp file behind.
@@ -69,7 +69,7 @@ export function publicKey() {
  * @param {string} real the guarded, resolved path of the document
  */
 export function ledgerPath(real) {
-  const p = real.replace(/\\/g, '/');
+  const p = toSlash(real);
   const win = /^([A-Za-z]):\/(.*)$/.exec(p);
   const unc = /^\/\/(.*)$/.exec(p);
   const rel = win ? `${win[1]}/${win[2]}` : unc ? `UNC/${unc[1]}` : p.replace(/^\/+/, '');
