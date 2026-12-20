@@ -1,7 +1,7 @@
 // The audit store. bareoffice writes exactly three kinds of file besides the document itself:
 //   <home>/<absolute path of the document, mirrored>.jsonl   one signed hash-chained ledger per document
 //   <home>/key (0600) and <home>/key.pub                      the operator's signing key
-// Nothing else: no index, no ID cache, no object folder, no repair log. (PRD section 3.)
+// plus, only while a write is in flight, <ledger>.lock (the write lock, see withLock). Nothing else: no index, no ID cache, no object folder, no repair log. (PRD section 3.)
 import { generateKeyPairSync, createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -125,9 +125,50 @@ export function checkTail(p, rootBefore) {
   return last;
 }
 
+const LOCK_WAIT_MS = 2000;
+const LOCK_STALE_MS = 30000;
+
+/** Is `pid` a running process? EPERM means it exists but is not ours. @param {number} pid */
+function alive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return /** @type {any} */ (e).code === 'EPERM'; }
+}
+
+/** A lock is stale when its owner pid is dead, or (pid unreadable, reused, or another machine's) it is older than LOCK_STALE_MS. @param {string} lock */
+function staleLock(lock) {
+  try {
+    const pid = Number(fs.readFileSync(lock, 'utf8'));
+    if (Number.isInteger(pid) && pid > 0 && !alive(pid)) return true;
+    return Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS;
+  } catch { return false; } // gone already: the next create attempt will tell
+}
+
+/**
+ * Run `fn` holding the ledger's exclusive write lock, `<ledger>.lock`, created with O_EXCL and holding our pid.
+ * Two processes that opened the same document cannot both pass checkTail and append the same seq. A lock left by a
+ * killed process is taken over (see staleLock). Waits up to LOCK_WAIT_MS, then throws 'ledger is busy'.
+ * @template T
+ * @param {string} p the ledger
+ * @param {() => T} fn
+ * @returns {T}
+ */
+export function withLock(p, fn) {
+  const lock = `${p}.lock`;
+  fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
+  const end = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 }); break; } catch (e) {
+      if (/** @type {any} */ (e).code !== 'EEXIST') throw e;
+      if (staleLock(lock)) { fs.rmSync(lock, { force: true }); continue; }
+      if (Date.now() > end) throw new Error('ledger is busy: another process is writing this document, try again');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+  try { return fn(); } finally { fs.rmSync(lock, { force: true }); }
+}
+
 /**
  * The only writer of ledger lines. Without `first` the line extends the chain; with it, the ledger must be empty
- * and the line becomes seq 0, carrying the document's path and its initial chunk list.
+ * and the line becomes seq 0, carrying the document's path and its initial chunk list. The caller holds withLock.
  * @param {string} p the ledger
  * @param {{actor: string, op: string, changes: import('./types.js').Change[], text: Record<string,string>, rootBefore: string, rootAfter: string, fileAfter: string, quoteHash?: string, first?: {path: string, ids: import('./types.js').Chunk[]}}} line
  */

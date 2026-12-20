@@ -65,6 +65,7 @@ One ledger per document. Each line has a `signed` part (seq, prev hash, time, ac
 - `cite` returns the full chunk text with the proof, so a citation is as private as the paragraph it carries.
 - Macro-enabled files (.docm, VBA parts) are readable, never edited.
 - Files over 128 MiB are refused.
+- Two processes on one document: each write takes a short lock (`<ledger>.lock`, in the store). A second writer waits up to 2 s, then throws `ledger is busy`; a writer whose handle is behind the other's edit throws `ledger moved on`: open again. A lock left by a killed process is taken over.
 
 ## Constraints
 

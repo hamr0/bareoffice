@@ -5,6 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import * as bo from '../src/index.js';
 import { A, sandbox, docXml, logPath, logLines, filesUnder, fixture, refused, skipRoot } from './helpers.js';
 import { paragraphs } from '../src/docx.js';
@@ -171,4 +173,89 @@ test('tamper: a ledger line from the middle removed is not a crash: open refuses
   rewrite(file, (l) => l.splice(1, 1));
   refused(file, () => bo.open(file, A), /ledger does not replay/);
   assert.ok(bo.verify(file).problems.some((p) => /seq is 2, expected 1/.test(p)));
+});
+
+// ---- the write lock (<ledger>.lock): two processes that both opened the same doc must never fork the chain
+const lockOf = (file) => `${logPath(file)}.lock`;
+const SRC = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'index.js')).href;
+/** A child process: open `file`, say ready, wait for the go file, then edit chunk `k`. Prints one JSON line {ok} or {err}. */
+const CHILD = `
+import fs from 'node:fs';
+const bo = await import(process.argv[1]);
+const [, , file, k, ready, go] = process.argv;
+const doc = bo.open(file, { actor: 'agent:child' });
+fs.writeFileSync(ready, '');
+while (!fs.existsSync(go)) { /* spin: both children release together */ }
+try { bo.edit(doc, { op: 'replace', chunk: doc.ids[Number(k)].id, text: 'child ' + k }, { actor: 'agent:child' }); console.log(JSON.stringify({ ok: true })); }
+catch (e) { console.log(JSON.stringify({ err: e.message })); }
+`;
+/** Run two children on the same doc, released together; resolves with their results. */
+async function race(dir, file) {
+  const go = path.join(dir, 'go');
+  const kids = [3, 4].map((k) => {
+    const ready = path.join(dir, `ready${k}`);
+    const c = spawn(process.execPath, ['--input-type=module', '-e', CHILD, SRC, file, String(k), ready, go], { env: process.env });
+    let out = ''; let err = '';
+    c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
+    return { ready, done: new Promise((r) => c.on('close', () => r(out.trim() ? JSON.parse(out) : { err: `child died: ${err}` }))) };
+  });
+  while (!kids.every((c) => fs.existsSync(c.ready))) await new Promise((r) => setTimeout(r, 5));
+  fs.writeFileSync(go, '');
+  return Promise.all(kids.map((c) => c.done));
+}
+
+test('lock 1: two processes edit the same doc at once: the chain never forks, the loser is refused cleanly', async () => {
+  const TRIALS = Number(process.env.LOCK_TRIALS ?? 6);
+  for (let t = 0; t < TRIALS; t += 1) {
+    const { dir, file } = sandbox(fixture('fixture'));
+    bo.open(file, A); // the ledger exists, so the children race on edit, not on the first line
+    const res = await race(dir, file);
+    for (const r of res) assert.ok(r.ok || /ledger moved on|file changed since open|ledger is busy/.test(r.err), `trial ${t}: ${JSON.stringify(r)}`);
+    const seqs = logLines(file).map((l) => l.seq);
+    assert.deepEqual(seqs, seqs.map((_, i) => i), `trial ${t}: seqs must be 0..n, got ${seqs}`);
+    assert.equal(logLines(file).filter((l) => l.op === 'replace').length, res.filter((r) => r.ok).length, `trial ${t}: one replace line per success`);
+    assert.ok(res.some((r) => r.ok), `trial ${t}: somebody must win`);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] }, `trial ${t}`);
+    assert.equal(fs.existsSync(lockOf(file)), false, 'the lock is gone after the call');
+  }
+});
+
+test('lock 2: a lock left by a dead process is taken over, and removed afterwards', () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const dead = spawn(process.execPath, ['-e', '0']); // a pid that has certainly exited by the time we look
+  return new Promise((resolve) => dead.on('close', () => {
+    fs.writeFileSync(lockOf(file), String(dead.pid));
+    bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A);
+    assert.ok(hasText(file, TEXT));
+    assert.equal(fs.existsSync(lockOf(file)), false);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+    resolve();
+  }));
+});
+
+test('lock 3: a lock held by a live process makes open, edit and cite wait, then refuse with "ledger is busy" and write nothing', () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  fs.writeFileSync(lockOf(file), String(process.pid)); // we are alive
+  try {
+    const t0 = Date.now();
+    refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A), /ledger is busy/);
+    assert.ok(Date.now() - t0 >= 1500, 'it waited before giving up');
+    refused(file, () => bo.cite(doc, doc.ids[3].id, paragraphs(docXml(file))[3].text.slice(0, 4), A), /ledger is busy/);
+    refused(file, () => bo.open(file, A), /ledger is busy/);
+  } finally { fs.rmSync(lockOf(file), { force: true }); }
+  assert.equal(logLines(file).length, 1, 'only the first open is in the ledger');
+});
+
+test('lock 4: a lock with no readable pid is stale only once it is old', () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  fs.writeFileSync(lockOf(file), '');
+  try { refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A), /ledger is busy/); } finally { /* keep the lock for the next step */ }
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(lockOf(file), old, old);
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A);
+  assert.ok(hasText(file, TEXT));
+  assert.equal(fs.existsSync(lockOf(file)), false);
 });

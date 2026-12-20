@@ -8,7 +8,7 @@ import { entryData, replaceEntry } from './zip.js';
 import { DOC_XML, loadDocx, paragraphs, replaceText, insertAfter, insertBefore, deleteParagraph } from './docx.js';
 import { newId, diff, applyChanges, replay } from './chunks.js';
 import {
-  writeAtomic, tempName, publicKey, signingKey, ledgerPath, readLedger, repairTornTail, appendLine,
+  writeAtomic, tempName, publicKey, signingKey, ledgerPath, readLedger, repairTornTail, appendLine, withLock,
   canon, lineHash, textMap, findText,
 } from './store.js';
 
@@ -53,7 +53,7 @@ function readLines(ledger) {
  * Open a docx: assign IDs on first sight, log an `outside` line if the file changed behind our back, then log `open`.
  * The IDs are never cached: they are the ledger replayed (first line's list, then every line's changes).
  * @when Start here: every read, edit and cite goes through the handle this returns. Open again after any outside change or any "file changed since open" error.
- * @fails Throws if the actor is bad, the path is outside what guardPath allows (the store itself, a link into it), the file is too large or not a readable docx, or the ledger does not replay to its last root (run verify). A file changed outside bareoffice does not fail: it is logged as an `outside` line.
+ * @fails Throws if the actor is bad, the path is outside what guardPath allows (the store itself, a link into it), the file is too large or not a readable docx, or the ledger does not replay to its last root (run verify). Throws 'ledger is busy' if another process holds this document's write lock for over 2 seconds. A file changed outside bareoffice does not fail: it is logged as an `outside` line.
  * @param {string} file absolute path
  * @param {{actor: string}} opts
  * @returns {Doc}
@@ -71,37 +71,39 @@ export function open(file, { actor } = /** @type {any} */ ({})) {
   fs.rmSync(tempName(real), { force: true }); // what a hard kill in the middle of an atomic write leaves behind
   const fileHash = sha(buf);
   const ledger = ledgerPath(real);
-  repairTornTail(ledger);
-  const lines = readLines(ledger);
-  /** @type {Doc} */
-  const doc = { path: real, ledger, fileHash, ids: [], readOnly };
-  if (!lines.length) {
-    doc.ids = hs.map((h) => ({ id: newId(), h }));
-    const root = rootOf(doc.ids);
-    appendLine(ledger, {
-      actor, op: 'open', changes: [], text: textMap(paras.map((p) => p.text)), rootBefore: root, rootAfter: root,
-      fileAfter: `sha256:${fileHash}`, first: { path: real, ids: doc.ids },
-    });
+  return withLock(ledger, () => {
+    repairTornTail(ledger);
+    const lines = readLines(ledger);
+    /** @type {Doc} */
+    const doc = { path: real, ledger, fileHash, ids: [], readOnly };
+    if (!lines.length) {
+      doc.ids = hs.map((h) => ({ id: newId(), h }));
+      const root = rootOf(doc.ids);
+      appendLine(ledger, {
+        actor, op: 'open', changes: [], text: textMap(paras.map((p) => p.text)), rootBefore: root, rootAfter: root,
+        fileAfter: `sha256:${fileHash}`, first: { path: real, ids: doc.ids },
+      });
+      return doc;
+    }
+    const last = lines[lines.length - 1];
+    /** @type {import('./types.js').Chunk[]|null} */ let ids = null;
+    try { ids = replay(lines); } catch { /* reported below */ }
+    if (!ids || rootOf(ids) !== last.signed.root_after) throw new Error('ledger does not replay to its last root: run verify');
+    if (`sha256:${fileHash}` !== last.signed.file_after) {
+      const changes = diff(ids, hs);
+      const next = applyChanges(ids, changes);
+      if (next.length !== hs.length || next.some((x, k) => x.h !== hs[k])) throw new Error('internal error: outside diff does not match the file');
+      const now = new Map(hs.map((h, k) => [`sha256:${h}`, paras[k].text]));
+      /** @type {Record<string,string>} */ const text = {};
+      for (const c of changes) for (const h of [c.before, c.after]) if (h) { const t = now.get(h) ?? findText(lines, h); if (t !== null && t !== undefined) text[h] = t; }
+      appendLine(ledger, { actor: 'unknown', op: 'outside', changes, text, rootBefore: rootOf(ids), rootAfter: rootOf(next), fileAfter: `sha256:${fileHash}` });
+      ids = next;
+    }
+    doc.ids = ids;
+    const root = rootOf(ids);
+    appendLine(ledger, { actor, op: 'open', changes: [], text: {}, rootBefore: root, rootAfter: root, fileAfter: `sha256:${fileHash}` });
     return doc;
-  }
-  const last = lines[lines.length - 1];
-  /** @type {import('./types.js').Chunk[]|null} */ let ids = null;
-  try { ids = replay(lines); } catch { /* reported below */ }
-  if (!ids || rootOf(ids) !== last.signed.root_after) throw new Error('ledger does not replay to its last root: run verify');
-  if (`sha256:${fileHash}` !== last.signed.file_after) {
-    const changes = diff(ids, hs);
-    const next = applyChanges(ids, changes);
-    if (next.length !== hs.length || next.some((x, k) => x.h !== hs[k])) throw new Error('internal error: outside diff does not match the file');
-    const now = new Map(hs.map((h, k) => [`sha256:${h}`, paras[k].text]));
-    /** @type {Record<string,string>} */ const text = {};
-    for (const c of changes) for (const h of [c.before, c.after]) if (h) { const t = now.get(h) ?? findText(lines, h); if (t !== null && t !== undefined) text[h] = t; }
-    appendLine(ledger, { actor: 'unknown', op: 'outside', changes, text, rootBefore: rootOf(ids), rootAfter: rootOf(next), fileAfter: `sha256:${fileHash}` });
-    ids = next;
-  }
-  doc.ids = ids;
-  const root = rootOf(ids);
-  appendLine(ledger, { actor, op: 'open', changes: [], text: {}, rootBefore: root, rootAfter: root, fileAfter: `sha256:${fileHash}` });
-  return doc;
+  });
 }
 
 /** The file must still be what open() saw. The path is checked again: a link may have been swapped in since. */
@@ -115,7 +117,7 @@ function assertFresh(/** @type {Doc} */ doc) {
  * Edit one chunk in place. Write order is intent first: the signed ledger line, then the file (atomic). The line is
  * the intent; if the file never follows, the next open() logs the difference as `outside`.
  * @when You must change the document: replace, insertAfter, insertBefore or delete one chunk, found by its ID. Only the touched paragraph's XML changes.
- * @fails Throws on a bad actor, a macro-enabled file, an unknown chunk, an unknown op, an edit that changes nothing, or a file changed since open (open it again). If the file cannot be written after the ledger line, it throws and asks you to open again. A refusal changes neither the file nor the ledger.
+ * @fails Throws on a bad actor, a macro-enabled file, an unknown chunk, an unknown op, an edit that changes nothing, or a file changed since open (open it again). If another process holds the document's write lock for over 2 seconds it throws 'ledger is busy' (try again); if another process edited first it throws 'ledger moved on since this document was opened' (open again). If the file cannot be written after the ledger line, it throws and asks you to open again. A refusal changes neither the file nor the ledger.
  * @param {Doc} doc
  * @param {Op} op
  * @param {{actor: string}} opts
@@ -162,12 +164,15 @@ export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
   if (after.length !== ids.length || after.some((h, k) => h !== ids[k].h)) throw new Error('edit would not apply cleanly: refused');
   const out = replaceEntry(zip, DOC_XML, Buffer.from(next, 'utf8'));
   const rootBefore = rootOf(doc.ids);
-  appendLine(doc.ledger, { actor, op: op.op, changes: [change], text: textMap(texts), rootBefore, rootAfter: rootOf(ids), fileAfter: `sha256:${sha(out)}` });
-  try {
-    writeAtomic(doc.path, out, fs.statSync(doc.path).mode & 0o777);
-  } catch (e) {
-    throw new Error(`edit is logged but the file could not be written (${/** @type {Error} */ (e).message}): open the file again`);
-  }
+  // the lock spans log line and file replace, so a second process never sees the ledger ahead of the file
+  withLock(doc.ledger, () => {
+    appendLine(doc.ledger, { actor, op: op.op, changes: [change], text: textMap(texts), rootBefore, rootAfter: rootOf(ids), fileAfter: `sha256:${sha(out)}` });
+    try {
+      writeAtomic(doc.path, out, fs.statSync(doc.path).mode & 0o777);
+    } catch (e) {
+      throw new Error(`edit is logged but the file could not be written (${/** @type {Error} */ (e).message}): open the file again`);
+    }
+  });
   doc.ids = ids;
   doc.fileHash = sha(out);
 }
@@ -205,7 +210,7 @@ export function find(doc, text) {
  * Prove that an exact quote sits inside one chunk, and that the chunk sits inside this exact version of the document
  * (Merkle proof to the doc root). Logged as a `cite` line (before == after: nothing changed) whose signed part carries `quote_hash` and whose `text` holds the quote.
  * @when You are about to rely on or hand on a quote from the document: cite it, and give the result to whoever must check it.
- * @fails Throws if the actor is bad, the chunk does not exist, the quote is empty or not a string, the quote is not word for word inside that chunk ("quote is not in that chunk"), or the file changed since `open`. Nothing is logged when it throws.
+ * @fails Throws if the actor is bad, the chunk does not exist, the quote is empty or not a string, the quote is not word for word inside that chunk ("quote is not in that chunk"), the file changed since `open`, or the ledger is busy (another process holds its write lock for over 2 seconds). Nothing is logged when it throws.
  * @param {Doc} doc
  * @param {string} chunkId
  * @param {string} quote the exact words, a substring of the chunk's text
@@ -225,10 +230,10 @@ export function cite(doc, chunkId, quote, { actor } = /** @type {any} */ ({})) {
   const text = texts[index];
   if (!text.includes(quote)) throw new Error('quote is not in that chunk');
   const proof = proveChunk(doc.ids, index);
-  appendLine(doc.ledger, {
+  withLock(doc.ledger, () => appendLine(doc.ledger, {
     actor, op: 'cite', changes: [{ chunk: chunkId, addr: `p:${index + 1}`, before: proof.chunk_hash, after: proof.chunk_hash }],
     text: textMap([text, quote]), rootBefore: proof.doc_root, rootAfter: proof.doc_root, fileAfter: `sha256:${doc.fileHash}`, quoteHash: `sha256:${sha(quote)}`,
-  });
+  }));
   return { ...proof, text, quote };
 }
 

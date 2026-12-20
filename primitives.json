@@ -16,7 +16,7 @@
       "when": "You are about to rely on or hand on a quote from the document: cite it, and give the result to whoever must check it.",
       "import": "import { cite } from 'bareoffice'",
       "signature": "cite(doc: Doc, chunkId: string, quote: string, opts: {actor: string}) => Citation",
-      "fails": "Throws if the actor is bad, the chunk does not exist, the quote is empty or not a string, the quote is not word for word inside that chunk (\"quote is not in that chunk\"), or the file changed since `open`. Nothing is logged when it throws.",
+      "fails": "Throws if the actor is bad, the chunk does not exist, the quote is empty or not a string, the quote is not word for word inside that chunk (\"quote is not in that chunk\"), the file changed since `open`, or the ledger is busy (another process holds its write lock for over 2 seconds). Nothing is logged when it throws.",
       "example": "const [hit] = find(doc, 'net 30 days');\nconst c = cite(doc, hit.chunk, 'net 30 days', { actor: 'agent:a' });\ncheckCite(c); // true, offline, with no document"
     },
     {
@@ -25,7 +25,7 @@
       "when": "You must change the document: replace, insertAfter, insertBefore or delete one chunk, found by its ID. Only the touched paragraph's XML changes.",
       "import": "import { edit } from 'bareoffice'",
       "signature": "edit(doc: Doc, op: Op, opts: {actor: string}) => void",
-      "fails": "Throws on a bad actor, a macro-enabled file, an unknown chunk, an unknown op, an edit that changes nothing, or a file changed since open (open it again). If the file cannot be written after the ledger line, it throws and asks you to open again. A refusal changes neither the file nor the ledger.",
+      "fails": "Throws on a bad actor, a macro-enabled file, an unknown chunk, an unknown op, an edit that changes nothing, or a file changed since open (open it again). If another process holds the document's write lock for over 2 seconds it throws 'ledger is busy' (try again); if another process edited first it throws 'ledger moved on since this document was opened' (open again). If the file cannot be written after the ledger line, it throws and asks you to open again. A refusal changes neither the file nor the ledger.",
       "example": "const [hit] = find(doc, 'net 30 days');\nedit(doc, { op: 'replace', chunk: hit.chunk, text: 'Payment is due within 14 days.' }, { actor: 'agent:a' });"
     },
     {
@@ -52,7 +52,7 @@
       "when": "Start here: every read, edit and cite goes through the handle this returns. Open again after any outside change or any \"file changed since open\" error.",
       "import": "import { open } from 'bareoffice'",
       "signature": "open(file: string, opts: {actor: string}) => Doc",
-      "fails": "Throws if the actor is bad, the path is outside what guardPath allows (the store itself, a link into it), the file is too large or not a readable docx, or the ledger does not replay to its last root (run verify). A file changed outside bareoffice does not fail: it is logged as an `outside` line.",
+      "fails": "Throws if the actor is bad, the path is outside what guardPath allows (the store itself, a link into it), the file is too large or not a readable docx, or the ledger does not replay to its last root (run verify). Throws 'ledger is busy' if another process holds this document's write lock for over 2 seconds. A file changed outside bareoffice does not fail: it is logged as an `outside` line.",
       "example": "const doc = open('/home/me/work/report.docx', { actor: 'agent:a' });\ndoc.ids.length; // the chunks, in order, each { id, h }"
     },
     {
