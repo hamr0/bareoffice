@@ -209,23 +209,25 @@ fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${failed.length ? `✗ ${total - failed.length}/${total} ✓. Failed:\n  ${failed.join('\n  ')}` : `✓ ${total}/${total} ✓`}`);
 process.exit(failed.length ? 1 : 0);
 
-/** Speed: time every function on a generated 1500-paragraph docx, median of 5, against a budget in ms. */
+/** Speed: time every function on a generated 1500-paragraph docx, median of 5 after one dropped warm-up run, against a budget in ms. */
 function speed() {
   const PARAGRAPHS = 1500;
   const RUNS = 5;
-  /** Budget in ms per step: about 3x the typical median measured on the author's machine (8 runs, 2026-12-12).
-   * checkCite is about 0.1 ms, so its budget is a 2 ms floor rather than 3x. */
-  const BUDGET_MS = { 'first open': 200, 'open again': 175, find: 25, edit: 180, cite: 165, checkCite: 2, verify: 185, history: 8 };
+  /** Budget in ms per step: about 5x the typical median measured on the author's machine (6 walks, 2026-12-20,
+   * warm-up run dropped: first open ~58, open again ~55, find ~8, edit ~60, cite ~53, verify ~61, history ~2.4). A budget catches a
+   * real slowdown, not a noisy machine. checkCite is about 0.15 ms, so its budget is a 2 ms floor rather than 5x. */
+  const BUDGET_MS = { 'first open': 300, 'open again': 280, find: 40, edit: 300, cite: 270, checkCite: 2, verify: 310, history: 12 };
   const body = Array.from({ length: PARAGRAPHS }, (_, i) => `<w:p><w:r><w:t>Paragraph ${i + 1} has its own words alpha${i + 1} beta${i + 1} gamma${i + 1}.</w:t></w:r></w:p>`).join('');
   const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
   const time = (fn) => { const t = performance.now(); fn(); return performance.now() - t; };
-  /** Run `fn(ctx)` RUNS times, each on its own fresh copy of the document; return the median ms. `prep` is not timed. */
-  const measure = (prep, fn) => median(Array.from({ length: RUNS }, () => {
+  /** Run `fn(ctx)` RUNS + 1 times, each on its own fresh copy of the document; drop the first (cold: module
+   * loading and JIT warm-up, not the work) and return the median of the rest. `prep` is not timed. */
+  const measure = (prep, fn) => median(Array.from({ length: RUNS + 1 }, () => {
     const f = path.join(tmp, `doc-${Math.random().toString(36).slice(2)}.docx`);
     fs.writeFileSync(f, miniDocx(body));
     const ctx = prep(fs.realpathSync(f));
     return time(() => fn(ctx));
-  }));
+  }).slice(1));
   const opened = (f) => ({ f, doc: bo.open(f, A) });
   const reopened = (f) => { bo.open(f, A); return { f }; };
   const mid = `Paragraph ${PARAGRAPHS / 2} has its own words`;
