@@ -92,14 +92,6 @@ step('Tamper: change the actor on line 1 (agent:walk -> agent:evil), then verify
     return `${p} (ledger restored)`;
   }));
 
-step('Tamper: break the JSON on line 2 (delete a colon), then verify.', 'verify fails: "not valid JSON"', () => damaged(
-  () => { const l = ledgerLines(); l[1] = l[1].replace(':', ''); fs.writeFileSync(ledger, `${l.join('\n')}\n`); },
-  () => {
-    const p = problemsOf().join('; ');
-    must(/line 2: not valid JSON/.test(p), `got: ${p || 'no problems (verify passed)'}`);
-    return `${p} (ledger restored)`;
-  }));
-
 step('Change the document behind bareoffice\'s back (rewrite paragraph 7 inside the .docx), verify, then open again.', 'verify fails; opening logs an "outside" line with actor "unknown"; verify passes', () => {
   const xml = docXml();
   const p = paragraphs(xml).find((q) => q.text.startsWith('Paragraph number 7 '));
@@ -148,6 +140,14 @@ step('Cite words that are not in that paragraph.', 'refused ("not in that chunk"
   must(read() === before, 'the ledger changed');
   return `refused: "${msg}"; ledger unchanged`;
 });
+
+step('Tamper: break the JSON on line 2 (delete a colon), then verify.', 'verify fails: "line 2: not valid JSON" and "line 3: prev hash does not match the line before (chain broken)"', () => damaged(
+  () => { const l = ledgerLines(); l[1] = l[1].replace(':', ''); fs.writeFileSync(ledger, `${l.join('\n')}\n`); },
+  () => {
+    const p = problemsOf().join('; ');
+    must(/line 2: not valid JSON/.test(p) && /line 3: prev hash does not match the line before \(chain broken\)/.test(p), `got: ${p || 'no problems (verify passed)'}`);
+    return `${p} (ledger restored)`;
+  }));
 
 step('Tamper: change the quoted words in the ledger (number 7 -> number 8), then verify.', 'verify fails: "text does not match its hash"', () => damaged(
   () => { must(read().includes(':"number 7 has"'), 'quote not found in ledger'); fs.writeFileSync(ledger, read().replace(':"number 7 has"', ':"number 8 has"')); },
