@@ -53,7 +53,7 @@ function readLines(ledger) {
  * Open a docx: assign IDs on first sight, log an `outside` line if the file changed behind our back, then log `open`.
  * The IDs are never cached: they are the ledger replayed (first line's list, then every line's changes).
  * @when Start here: every read, edit and cite goes through the handle this returns. Open again after any outside change or any "file changed since open" error.
- * @fails Throws if the actor is bad, the path is outside what guardPath allows (the store itself, a link into it), the file is too large or not a readable docx, or the ledger does not replay to its last root (run verify). Throws 'ledger is busy' if another process holds this document's write lock for over 2 seconds. A file changed outside bareoffice does not fail: it is logged as an `outside` line.
+ * @fails Throws if the actor is bad, the path is outside what guardPath allows (the store itself, a link into it), the file is too large or not a readable docx, or the ledger does not replay to its last root (run verify). Throws 'ledger is busy' if another process holds this document's write lock for over 2 seconds (the document and the ledger are read under that lock). A file changed outside bareoffice does not fail: it is logged as an `outside` line.
  * @param {string} file absolute path
  * @param {{actor: string}} opts
  * @returns {Doc}
@@ -64,14 +64,16 @@ function readLines(ledger) {
 export function open(file, { actor } = /** @type {any} */ ({})) {
   checkActor(actor);
   const real = guardPath(file);
-  const buf = readDocFile(real);
-  const { zip, paras, hs } = loadDocx(buf);
-  const readOnly = isMacro(zip, real);
+  loadDocx(readDocFile(real)); // refuse a bad file before anything is created; read again under the lock
   signingKey(); // after parsing (a bad file creates nothing), before any write (a missing key fails here)
-  fs.rmSync(tempName(real), { force: true }); // what a hard kill in the middle of an atomic write leaves behind
-  const fileHash = sha(buf);
   const ledger = ledgerPath(real);
+  // everything that must see the ledger and the document as one pair happens under the lock
   return withLock(ledger, () => {
+    fs.rmSync(tempName(real), { force: true }); // what a hard kill in the middle of an atomic write leaves behind
+    const buf = readDocFile(real);
+    const { zip, paras, hs } = loadDocx(buf);
+    const readOnly = isMacro(zip, real);
+    const fileHash = sha(buf);
     repairTornTail(ledger);
     const lines = readLines(ledger);
     /** @type {Doc} */
@@ -129,52 +131,52 @@ function assertFresh(/** @type {Doc} */ doc) {
 export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
   checkActor(actor);
   if (doc.readOnly) throw new Error('macro-enabled file: edit refused');
-  const buf = assertFresh(doc);
   signingKey(); // fail before anything is written
-  const { zip, xml, paras } = loadDocx(buf);
-  const at = (/** @type {unknown} */ cid) => {
-    const i = doc.ids.findIndex((x) => x.id === cid);
-    if (i < 0) throw new Error(`no such chunk: ${cid}`);
-    return i;
-  };
-  /** @type {string} */ let next;
-  /** @type {import('./types.js').Change} */ let change;
-  /** @type {string[]} */ let texts;
-  const old = (/** @type {number} */ i) => `sha256:${doc.ids[i].h}`;
-  if (op.op === 'replace') {
-    const i = at(op.chunk);
-    next = replaceText(xml, paras[i], op.text);
-    change = { chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: `sha256:${sha(op.text)}` };
-    texts = [paras[i].text, op.text];
-  } else if (op.op === 'insertAfter' || op.op === 'insertBefore') {
-    const i = at(op.chunk);
-    next = (op.op === 'insertAfter' ? insertAfter : insertBefore)(xml, paras[i], op.text);
-    change = { chunk: newId(), addr: `p:${(op.op === 'insertAfter' ? i + 1 : i) + 1}`, before: null, after: `sha256:${sha(op.text)}` };
-    texts = [op.text];
-  } else if (op.op === 'delete') {
-    const i = at(op.chunk);
-    next = deleteParagraph(xml, paras[i]);
-    change = { chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: null };
-    texts = [paras[i].text];
-  } else throw new Error(`unknown op: ${/** @type {any} */ (op).op}`);
-  if (next === xml) throw new Error('edit changes nothing');
-  const ids = applyChanges(doc.ids, [change]);
-  // Safety net: the edited file must parse to exactly the chunk list we are about to log.
-  const after = paragraphs(next).map((p) => sha(p.text));
-  if (after.length !== ids.length || after.some((h, k) => h !== ids[k].h)) throw new Error('edit would not apply cleanly: refused');
-  const out = replaceEntry(zip, DOC_XML, Buffer.from(next, 'utf8'));
-  const rootBefore = rootOf(doc.ids);
-  // the lock spans log line and file replace, so a second process never sees the ledger ahead of the file
+  // the lock spans the file read, the log line and the file replace: one pair, never a ledger ahead of the file
   withLock(doc.ledger, () => {
+    const buf = assertFresh(doc);
+    const { zip, xml, paras } = loadDocx(buf);
+    const at = (/** @type {unknown} */ cid) => {
+      const i = doc.ids.findIndex((x) => x.id === cid);
+      if (i < 0) throw new Error(`no such chunk: ${cid}`);
+      return i;
+    };
+    /** @type {string} */ let next;
+    /** @type {import('./types.js').Change} */ let change;
+    /** @type {string[]} */ let texts;
+    const old = (/** @type {number} */ i) => `sha256:${doc.ids[i].h}`;
+    if (op.op === 'replace') {
+      const i = at(op.chunk);
+      next = replaceText(xml, paras[i], op.text);
+      change = { chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: `sha256:${sha(op.text)}` };
+      texts = [paras[i].text, op.text];
+    } else if (op.op === 'insertAfter' || op.op === 'insertBefore') {
+      const i = at(op.chunk);
+      next = (op.op === 'insertAfter' ? insertAfter : insertBefore)(xml, paras[i], op.text);
+      change = { chunk: newId(), addr: `p:${(op.op === 'insertAfter' ? i + 1 : i) + 1}`, before: null, after: `sha256:${sha(op.text)}` };
+      texts = [op.text];
+    } else if (op.op === 'delete') {
+      const i = at(op.chunk);
+      next = deleteParagraph(xml, paras[i]);
+      change = { chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: null };
+      texts = [paras[i].text];
+    } else throw new Error(`unknown op: ${/** @type {any} */ (op).op}`);
+    if (next === xml) throw new Error('edit changes nothing');
+    const ids = applyChanges(doc.ids, [change]);
+    // Safety net: the edited file must parse to exactly the chunk list we are about to log.
+    const after = paragraphs(next).map((p) => sha(p.text));
+    if (after.length !== ids.length || after.some((h, k) => h !== ids[k].h)) throw new Error('edit would not apply cleanly: refused');
+    const out = replaceEntry(zip, DOC_XML, Buffer.from(next, 'utf8'));
+    const rootBefore = rootOf(doc.ids);
     appendLine(doc.ledger, { actor, op: op.op, changes: [change], text: textMap(texts), rootBefore, rootAfter: rootOf(ids), fileAfter: `sha256:${sha(out)}` });
     try {
       writeAtomic(doc.path, out, fs.statSync(doc.path).mode & 0o777);
     } catch (e) {
       throw new Error(`edit is logged but the file could not be written (${/** @type {Error} */ (e).message}): open the file again`);
     }
+    doc.ids = ids;
+    doc.fileHash = sha(out);
   });
-  doc.ids = ids;
-  doc.fileHash = sha(out);
 }
 
 /**
@@ -223,18 +225,20 @@ export function find(doc, text) {
  */
 export function cite(doc, chunkId, quote, { actor } = /** @type {any} */ ({})) {
   checkActor(actor);
-  const texts = chunkTexts(doc);
-  const index = doc.ids.findIndex((x) => x.id === chunkId);
-  if (index < 0) throw new Error(`no such chunk: ${chunkId}`);
-  if (typeof quote !== 'string' || quote === '') throw new Error('quote must be a non-empty string');
-  const text = texts[index];
-  if (!text.includes(quote)) throw new Error('quote is not in that chunk');
-  const proof = proveChunk(doc.ids, index);
-  withLock(doc.ledger, () => appendLine(doc.ledger, {
-    actor, op: 'cite', changes: [{ chunk: chunkId, addr: `p:${index + 1}`, before: proof.chunk_hash, after: proof.chunk_hash }],
-    text: textMap([text, quote]), rootBefore: proof.doc_root, rootAfter: proof.doc_root, fileAfter: `sha256:${doc.fileHash}`, quoteHash: `sha256:${sha(quote)}`,
-  }));
+  return withLock(doc.ledger, () => {
+    const texts = chunkTexts(doc);
+    const index = doc.ids.findIndex((x) => x.id === chunkId);
+    if (index < 0) throw new Error(`no such chunk: ${chunkId}`);
+    if (typeof quote !== 'string' || quote === '') throw new Error('quote must be a non-empty string');
+    const text = texts[index];
+    if (!text.includes(quote)) throw new Error('quote is not in that chunk');
+    const proof = proveChunk(doc.ids, index);
+    appendLine(doc.ledger, {
+      actor, op: 'cite', changes: [{ chunk: chunkId, addr: `p:${index + 1}`, before: proof.chunk_hash, after: proof.chunk_hash }],
+      text: textMap([text, quote]), rootBefore: proof.doc_root, rootAfter: proof.doc_root, fileAfter: `sha256:${doc.fileHash}`, quoteHash: `sha256:${sha(quote)}`,
+  });
   return { ...proof, text, quote };
+  });
 }
 
 /**
@@ -261,7 +265,7 @@ export function checkCite(c) {
  * A blanked or removed `text` entry is redaction, not tampering: it is listed in `redacted`, and `ok` stays true.
  * A `text` entry that does not hash to its key is tampering. A `cite` line must carry `quote_hash`, and its text may hold only the chunk and that quote: a swapped quote fails.
  * @when You must know the document and its trail are untouched: before relying on it, after any pause, or when a third party asks. Read only, never changes anything.
- * @fails Does not throw for a damaged document: it returns ok false and names each problem (broken chain, bad signature, a file changed outside bareoffice, a text entry that was altered). It throws only for a path that is refused. With no ledger it returns ok false, 'no log for this file'.
+ * @fails Does not throw for a damaged document: it returns ok false and names each problem (broken chain, bad signature, a file changed outside bareoffice, a text entry that was altered). It throws for a path that is refused, and 'ledger is busy' if another process holds the write lock for over 2 seconds (it waits for a write in flight rather than report it as a change). With no ledger it returns ok false, 'no log for this file'.
  * @param {string} file absolute path
  * @returns {{ok: boolean, problems: string[], redacted?: {line: number, hash: string}[]}}
  * @example
@@ -274,7 +278,13 @@ export function verify(file) {
   const real = guardPath(file);
   const ledger = ledgerPath(real);
   if (!fs.existsSync(ledger)) return { ok: false, problems: ['no log for this file'] };
-  const { lines, torn } = readLedger(ledger);
+  // the ledger and the file are read together under the lock, so a write in flight is never seen half done
+  /** @type {Buffer|null} */ let buf = null;
+  /** @type {Error|null} */ let bufErr = null;
+  const { lines, torn } = withLock(ledger, () => {
+    try { buf = readDocFile(real); } catch (e) { bufErr = /** @type {Error} */ (e); }
+    return readLedger(ledger);
+  });
   if (torn) problems.push('ledger ends in a torn line (interrupted append): open the file again to repair it');
   const pub = publicKey();
   if (!pub) problems.push('key.pub missing');
@@ -328,8 +338,7 @@ export function verify(file) {
   const last = prev;
   if (!last) { problems.push('ledger is empty or unreadable at the end'); return { ok: false, problems }; }
   const lastSigned = /** @type {LogLine} */ (last).signed;
-  let buf = null;
-  try { buf = readDocFile(real); } catch (e) { problems.push(`file unreadable: ${/** @type {Error} */ (e).message}`); }
+  if (bufErr) problems.push(`file unreadable: ${/** @type {Error} */ (bufErr).message}`);
   if (buf && `sha256:${sha(buf)}` !== lastSigned.file_after) problems.push('file on disk differs from last logged state (changed outside bareoffice)');
   if (buf && ids) {
     try {

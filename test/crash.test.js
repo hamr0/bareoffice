@@ -259,3 +259,95 @@ test('lock 4: a lock with no readable pid is stale only once it is old', () => {
   assert.ok(hasText(file, TEXT));
   assert.equal(fs.existsSync(lockOf(file)), false);
 });
+
+// ---- readers and openers against a write in flight: the ledger and the document are one pair, seen only under the lock
+/** A child that opens `file`, then edits chunk 3 with its rename held up for `ms` (a stand-in for a slow disk): the ledger is ahead of the file, the temp file exists. */
+const SLOW = `
+import fs from 'node:fs';
+const bo = await import(process.argv[1]);
+const [, , file, ready, ms] = process.argv;
+const doc = bo.open(file, { actor: 'agent:child' });
+const rename = fs.renameSync;
+fs.renameSync = (a, b) => { fs.writeFileSync(ready, ''); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(ms)); return rename(a, b); };
+try { bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: 'slow child' }, { actor: 'agent:child' }); console.log(JSON.stringify({ ok: true })); }
+catch (e) { console.log(JSON.stringify({ err: e.message })); }
+`;
+/** Start the slow writer; resolves once it sits between its ledger line and its file replace. */
+async function slowWriter(dir, file, ms = 800) {
+  const ready = path.join(dir, 'slow-ready');
+  const c = spawn(process.execPath, ['--input-type=module', '-e', SLOW, SRC, file, ready, String(ms)], { env: process.env });
+  let out = ''; let err = '';
+  c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
+  const done = new Promise((r) => c.on('close', () => r(out.trim() ? JSON.parse(out) : { err: `child died: ${err}` })));
+  while (!fs.existsSync(ready)) await new Promise((r) => setTimeout(r, 2));
+  return { done };
+}
+const TRIALS = Number(process.env.LOCK_TRIALS ?? 6);
+
+test('lock 5: open() during another process\'s write waits: it keeps that writer\'s temp file and logs no false `outside` line', async () => {
+  for (let t = 0; t < TRIALS; t += 1) {
+    const { dir, file } = sandbox(fixture('fixture'));
+    bo.open(file, A);
+    const { done } = await slowWriter(dir, file);
+    bo.open(file, A); // blocks until the child's lock is gone
+    assert.deepEqual(await done, { ok: true }, `trial ${t}: the writer's rename must still succeed`);
+    assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'open', 'replace', 'open'], `trial ${t}: no outside line`);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] }, `trial ${t}`);
+    assert.equal(fs.existsSync(lockOf(file)), false);
+  }
+});
+
+test('lock 6: verify() during another process\'s write waits for it: no false "changed outside bareoffice"', async () => {
+  for (let t = 0; t < TRIALS; t += 1) {
+    const { dir, file } = sandbox(fixture('fixture'));
+    bo.open(file, A);
+    const { done } = await slowWriter(dir, file);
+    const v = bo.verify(file);
+    assert.deepEqual(v, { ok: true, problems: [] }, `trial ${t}`);
+    assert.deepEqual(await done, { ok: true });
+    assert.equal(fs.existsSync(lockOf(file)), false, 'verify leaves no lock behind');
+  }
+});
+
+test('lock 7: a lock whose owner is alive is never taken over, however old; verify and open refuse "busy"', () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  fs.writeFileSync(lockOf(file), String(process.pid));
+  const old = new Date(Date.now() - 120000);
+  fs.utimesSync(lockOf(file), old, old);
+  try {
+    refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A), /ledger is busy/);
+    refused(file, () => bo.open(file, A), /ledger is busy/);
+    refused(file, () => bo.verify(file), /ledger is busy/);
+    assert.equal(fs.readFileSync(lockOf(file), 'utf8'), String(process.pid), 'the live owner\'s lock is untouched');
+  } finally { fs.rmSync(lockOf(file), { force: true }); }
+});
+
+/** Two children open a document that has no ledger yet, released together. */
+const FIRST = `
+import fs from 'node:fs';
+const bo = await import(process.argv[1]);
+const [, , file, ready, go] = process.argv;
+fs.writeFileSync(ready, '');
+while (!fs.existsSync(go)) { /* spin */ }
+try { bo.open(file, { actor: 'agent:child' }); console.log(JSON.stringify({ ok: true })); } catch (e) { console.log(JSON.stringify({ err: e.message })); }
+`;
+
+test('lock 8: two processes open a brand-new document at once: exactly one first line, the chain verifies', async () => {
+  for (let t = 0; t < TRIALS; t += 1) {
+    const { dir, file } = sandbox(fixture('fixture'));
+    const go = path.join(dir, 'go');
+    const kids = [1, 2].map((k) => {
+      const ready = path.join(dir, `ready${k}`);
+      const c = spawn(process.execPath, ['--input-type=module', '-e', FIRST, SRC, file, ready, go], { env: process.env });
+      let out = ''; let err = '';
+      c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
+      return { ready, done: new Promise((r) => c.on('close', () => r(out.trim() ? JSON.parse(out) : { err: `child died: ${err}` }))) };
+    });
+    while (!kids.every((c) => fs.existsSync(c.ready))) await new Promise((r) => setTimeout(r, 5));
+    fs.writeFileSync(go, '');
+    assert.deepEqual(await Promise.all(kids.map((c) => c.done)), [{ ok: true }, { ok: true }], `trial ${t}`);
+    assert.deepEqual(logLines(file).map((l) => [l.seq, l.op]), [[0, 'open'], [1, 'open']], `trial ${t}: one seq 0, then the second open`);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] }, `trial ${t}`);
+  }
+});
