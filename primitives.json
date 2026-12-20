@@ -52,7 +52,7 @@
       "when": "Start here: every read, edit and cite goes through the handle this returns. Open again after any outside change or any \"file changed since open\" error.",
       "import": "import { open } from 'bareoffice'",
       "signature": "open(file: string, opts: {actor: string}) => Doc",
-      "fails": "Throws if the actor is bad, the path is outside what guardPath allows (the store itself, a link into it), the file is too large or not a readable docx, or the ledger does not replay to its last root (run verify). Throws 'ledger is busy' if another process holds this document's write lock for over 2 seconds. A file changed outside bareoffice does not fail: it is logged as an `outside` line.",
+      "fails": "Throws if the actor is bad, the path is outside what guardPath allows (the store itself, a link into it), the file is too large or not a readable docx, or the ledger does not replay to its last root (run verify). Throws 'ledger is busy' if another process holds this document's write lock for over 2 seconds (the document and the ledger are read under that lock). A file changed outside bareoffice does not fail: it is logged as an `outside` line.",
       "example": "const doc = open('/home/me/work/report.docx', { actor: 'agent:a' });\ndoc.ids.length; // the chunks, in order, each { id, h }"
     },
     {
@@ -61,7 +61,7 @@
       "when": "You must know the document and its trail are untouched: before relying on it, after any pause, or when a third party asks. Read only, never changes anything.",
       "import": "import { verify } from 'bareoffice'",
       "signature": "verify(file: string) => {ok: boolean, problems: string[], redacted?: {line: number, hash: string}[]}",
-      "fails": "Does not throw for a damaged document: it returns ok false and names each problem (broken chain, bad signature, a file changed outside bareoffice, a text entry that was altered). It throws only for a path that is refused. With no ledger it returns ok false, 'no log for this file'.",
+      "fails": "Does not throw for a damaged document: it returns ok false and names each problem (broken chain, bad signature, a file changed outside bareoffice, a text entry that was altered). It throws for a path that is refused, and 'ledger is busy' if another process holds the write lock for over 2 seconds (it waits for a write in flight rather than report it as a change). With no ledger it returns ok false, 'no log for this file'.",
       "example": "const v = verify('/home/me/work/report.docx');\nif (!v.ok) console.log(v.problems);"
     }
   ]
