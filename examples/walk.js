@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as bo from '../src/index.js';
 import { readZip, entryData, replaceEntry } from '../src/zip.js';
+import { ledgerPath } from '../src/store.js';
 import { DOC_XML, paragraphs, replaceText } from '../src/docx.js';
 import { miniDocx } from '../test/helpers.js';
 
@@ -21,7 +22,7 @@ process.env.BAREOFFICE_HOME = home;
 const doc = path.join(tmp, 'fixture.docx');
 fs.copyFileSync(path.join(root, 'test/fixtures/fixture.docx'), doc);
 const file = fs.realpathSync(doc);
-const ledger = `${home}${file}.jsonl`;
+const ledger = ledgerPath(file);
 const A = { actor: 'agent:walk' };
 const read = () => fs.readFileSync(ledger, 'utf8');
 const ledgerLines = () => read().trim().split('\n');

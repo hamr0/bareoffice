@@ -29,14 +29,14 @@ export const docXml = (file) => {
   const z = readZip(fs.readFileSync(file));
   return entryData(z.entries.find((e) => e.name === 'word/document.xml')).toString('utf8');
 };
-/** Where the ledger of `file` must be: computed here from the spec, not by src/store.js. POSIX paths. */
-export const logPath = (file) => path.join(process.env.BAREOFFICE_HOME, `${fs.realpathSync(file)}.jsonl`);
+/** Where the ledger of `file` must be: computed here from the spec, not by src/store.js. A drive letter becomes a folder (`C:\x` -> `C/x`). */
+export const logPath = (file) => path.join(process.env.BAREOFFICE_HOME, `${fs.realpathSync(file).replace(/^([A-Za-z]):/, '$1')}.jsonl`);
 /** The ledger as written: [{signed, sig, text}, ...]. */
 export const rawLines = (file) => fs.readFileSync(logPath(file), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 /** The ledger flattened for assertions: the signed fields, plus `sig` and `text`. */
 export const logLines = (file) => rawLines(file).map((l) => ({ ...l.signed, sig: l.sig, text: l.text }));
 /** Every file under `dir`, relative and sorted: what bareoffice has written. */
-export const filesUnder = (dir) => walk(dir).map(([f]) => f).sort();
+export const filesUnder = (dir) => walk(dir).map(([f]) => f.split(path.sep).join('/')).sort();
 
 const walk = (d, base = d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (
   e.isDirectory() ? walk(path.join(d, e.name), base) : [[path.relative(base, path.join(d, e.name)), sha(fs.readFileSync(path.join(d, e.name)))]])) : []);

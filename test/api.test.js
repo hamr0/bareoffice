@@ -165,7 +165,7 @@ test('files: after open, edit and cite the store holds the key, key.pub and ONE 
   bo.cite(doc, doc.ids[3].id, 'one', A);
   bo.edit(doc, { op: 'insertAfter', chunk: doc.ids[3].id, text: 'two' }, A);
   bo.open(file, A);
-  assert.deepEqual(filesUnder(home), ['key', 'key.pub', `${file.slice(1)}.jsonl`].sort());
+  assert.deepEqual(filesUnder(home), ['key', 'key.pub', `${path.relative(home, logPath(file)).split(path.sep).join('/')}`].sort());
   assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store'], 'no temp or side file next to the document');
   assert.equal(fs.statSync(path.join(home, 'key')).mode & 0o777, 0o600);
 });
