@@ -41,20 +41,22 @@ function holdsLedgers(dir) {
  * work (key.pub or any ledger exists) NEVER gets a new key, because that would orphan every signed line.
  */
 export function signingKey() {
-  const home = storeHome();
-  const kp = path.join(home, 'key');
-  if (!fs.existsSync(kp)) {
-    if (fs.existsSync(`${kp}.pub`) || holdsLedgers(home)) {
-      throw new Error('signing key missing from an existing store: restore it, do not regenerate');
-    }
-    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-    const k = generateKeyPairSync('ed25519');
-    fs.writeFileSync(kp, k.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
+  const kp = path.join(storeHome(), 'key');
+  // key.pub is written last, so both existing means the key is whole; anything else goes through `key.lock`, so two first uses make one key
+  if (!fs.existsSync(kp) || !fs.existsSync(`${kp}.pub`)) {
+    withLock(kp, () => {
+      if (!fs.existsSync(kp)) {
+        if (fs.existsSync(`${kp}.pub`) || holdsLedgers(storeHome())) {
+          throw new Error('signing key missing from an existing store: restore it, do not regenerate');
+        }
+        const k = generateKeyPairSync('ed25519');
+        fs.writeFileSync(kp, k.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
+      }
+      // key.pub is derived, so a crash between the two writes above heals here
+      if (!fs.existsSync(`${kp}.pub`)) fs.writeFileSync(`${kp}.pub`, createPublicKey(createPrivateKey(fs.readFileSync(kp))).export({ type: 'spki', format: 'pem' }), { flag: 'wx' });
+    });
   }
-  const key = createPrivateKey(fs.readFileSync(kp));
-  // key.pub is derived, so a crash between the two writes above heals here
-  if (!fs.existsSync(`${kp}.pub`)) fs.writeFileSync(`${kp}.pub`, createPublicKey(key).export({ type: 'spki', format: 'pem' }), { flag: 'wx' });
-  return key;
+  return createPrivateKey(fs.readFileSync(kp));
 }
 
 export function publicKey() {
@@ -133,11 +135,17 @@ function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return /** @type {any} */ (e).code === 'EPERM'; }
 }
 
-/** A lock is stale when its owner pid is dead, or (pid unreadable, reused, or another machine's) it is older than LOCK_STALE_MS. @param {string} lock */
+/**
+ * A lock is stale when its owner pid is dead on this machine. A live pid is never stolen, however old the lock: a slow
+ * writer keeps its lock. Only a lock with no readable pid is judged by age (older than LOCK_STALE_MS). Residual: a pid
+ * reused by an unrelated process after a crash, or a lock from another machine's pid space, is not told apart; and two
+ * waiters that both see the same stale lock can race on the takeover.
+ * @param {string} lock
+ */
 function staleLock(lock) {
   try {
     const pid = Number(fs.readFileSync(lock, 'utf8'));
-    if (Number.isInteger(pid) && pid > 0 && !alive(pid)) return true;
+    if (Number.isInteger(pid) && pid > 0) return !alive(pid);
     return Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS;
   } catch { return false; } // gone already: the next create attempt will tell
 }
