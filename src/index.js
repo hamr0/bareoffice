@@ -8,7 +8,7 @@ import { entryData, replaceEntry } from './zip.js';
 import { DOC_XML, loadDocx, paragraphs, replaceText, insertAfter, insertBefore, deleteParagraph } from './docx.js';
 import { newId, diff, applyChanges, replay } from './chunks.js';
 import {
-  writeAtomic, tempName, publicKey, signingKey, ledgerPath, readLedger, repairTornTail, appendLine, withLock,
+  writeAtomic, tempName, publicKey, signingKey, ledgerPath, readLedger, repairTornTail, appendLine, withLock, readSettled,
   canon, lineHash, textMap, findText,
 } from './store.js';
 
@@ -236,8 +236,8 @@ export function cite(doc, chunkId, quote, { actor } = /** @type {any} */ ({})) {
     appendLine(doc.ledger, {
       actor, op: 'cite', changes: [{ chunk: chunkId, addr: `p:${index + 1}`, before: proof.chunk_hash, after: proof.chunk_hash }],
       text: textMap([text, quote]), rootBefore: proof.doc_root, rootAfter: proof.doc_root, fileAfter: `sha256:${doc.fileHash}`, quoteHash: `sha256:${sha(quote)}`,
-  });
-  return { ...proof, text, quote };
+    });
+    return { ...proof, text, quote };
   });
 }
 
@@ -265,7 +265,7 @@ export function checkCite(c) {
  * A blanked or removed `text` entry is redaction, not tampering: it is listed in `redacted`, and `ok` stays true.
  * A `text` entry that does not hash to its key is tampering. A `cite` line must carry `quote_hash`, and its text may hold only the chunk and that quote: a swapped quote fails.
  * @when You must know the document and its trail are untouched: before relying on it, after any pause, or when a third party asks. Read only, never changes anything.
- * @fails Does not throw for a damaged document: it returns ok false and names each problem (broken chain, bad signature, a file changed outside bareoffice, a text entry that was altered). It throws for a path that is refused, and 'ledger is busy' if another process holds the write lock for over 2 seconds (it waits for a write in flight rather than report it as a change). With no ledger it returns ok false, 'no log for this file'.
+ * @fails Does not throw for a damaged document: it returns ok false and names each problem (broken chain, bad signature, a file changed outside bareoffice, a text entry that was altered). It throws for a path that is refused, and 'ledger is busy' if another process holds the write lock for over 2 seconds (it waits for a write in flight rather than report it as a change; it creates no lock and writes nothing, so it works on a read-only store). With no ledger it returns ok false, 'no log for this file'.
  * @param {string} file absolute path
  * @returns {{ok: boolean, problems: string[], redacted?: {line: number, hash: string}[]}}
  * @example
@@ -278,10 +278,11 @@ export function verify(file) {
   const real = guardPath(file);
   const ledger = ledgerPath(real);
   if (!fs.existsSync(ledger)) return { ok: false, problems: ['no log for this file'] };
-  // the ledger and the file are read together under the lock, so a write in flight is never seen half done
+  // the ledger and the file are read together with no write in flight (readSettled takes no lock and writes nothing)
   /** @type {Buffer|null} */ let buf = null;
   /** @type {Error|null} */ let bufErr = null;
-  const { lines, torn } = withLock(ledger, () => {
+  const { lines, torn } = readSettled(ledger, () => {
+    buf = null; bufErr = null;
     try { buf = readDocFile(real); } catch (e) { bufErr = /** @type {Error} */ (e); }
     return readLedger(ledger);
   });

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import * as bo from '../src/index.js';
-import { A, sandbox, docXml, logPath, logLines, filesUnder, fixture, refused, skipRoot } from './helpers.js';
+import { A, sandbox, docXml, logPath, logLines, filesUnder, fixture, refused, skipRoot, snap } from './helpers.js';
 import { paragraphs } from '../src/docx.js';
 import { writeAtomic } from '../src/store.js';
 
@@ -237,7 +237,7 @@ test('lock 2: a lock left by a dead process is taken over, and removed afterward
 test('lock 3: a lock held by a live process makes open, edit and cite wait, then refuse with "ledger is busy" and write nothing', () => {
   const { file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
-  fs.writeFileSync(lockOf(file), String(process.pid)); // we are alive
+  fs.writeFileSync(lockOf(file), String(process.ppid)); // a live process that is not us (our own pid counts as stale)
   try {
     const t0 = Date.now();
     refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A), /ledger is busy/);
@@ -312,15 +312,68 @@ test('lock 6: verify() during another process\'s write waits for it: no false "c
 test('lock 7: a lock whose owner is alive is never taken over, however old; verify and open refuse "busy"', () => {
   const { file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
-  fs.writeFileSync(lockOf(file), String(process.pid));
+  fs.writeFileSync(lockOf(file), String(process.ppid));
   const old = new Date(Date.now() - 120000);
   fs.utimesSync(lockOf(file), old, old);
   try {
     refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A), /ledger is busy/);
     refused(file, () => bo.open(file, A), /ledger is busy/);
-    refused(file, () => bo.verify(file), /ledger is busy/);
-    assert.equal(fs.readFileSync(lockOf(file), 'utf8'), String(process.pid), 'the live owner\'s lock is untouched');
+    refused(file, () => bo.verify(file), /ledger is busy.*\.lock/);
+    assert.equal(fs.readFileSync(lockOf(file), 'utf8'), String(process.ppid), 'the live owner\'s lock is untouched');
   } finally { fs.rmSync(lockOf(file), { force: true }); }
+});
+
+test('lock 9: a lock holding our own pid is stale (withLock is not reentrant): it is taken over', () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  fs.writeFileSync(lockOf(file), String(process.pid));
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A);
+  assert.ok(hasText(file, TEXT));
+  assert.equal(fs.existsSync(lockOf(file)), false);
+});
+
+test('lock 10: verify is a pure reader: on a read-only store it returns ok and creates nothing', skipRoot, () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A);
+  const store = process.env.BAREOFFICE_HOME;
+  const before = snap(file);
+  const modes = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => [path.join(d, e.name), ...(e.isDirectory() ? modes(path.join(d, e.name)) : [])]);
+  const all = [store, ...modes(store)];
+  const orig = new Map(all.map((f) => [f, fs.statSync(f).mode]));
+  all.forEach((f) => fs.chmodSync(f, fs.statSync(f).isDirectory() ? 0o500 : 0o400));
+  try {
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  } finally { [...all].reverse().forEach((f) => fs.chmodSync(f, orig.get(f))); }
+  assert.deepEqual(snap(file), before, 'nothing created, changed or removed');
+});
+
+test('lock 11: verify with a live lock that never releases waits about 2 s, then refuses "busy", naming the lock; the store is untouched', () => {
+  const { file } = sandbox(fixture('fixture'));
+  bo.open(file, A);
+  fs.writeFileSync(lockOf(file), String(process.ppid));
+  try {
+    const before = snap(file);
+    const t0 = Date.now();
+    assert.throws(() => bo.verify(file), (e) => /ledger is busy/.test(e.message) && e.message.includes(lockOf(file)));
+    const ms = Date.now() - t0;
+    assert.ok(ms >= 1500 && ms < 4000, `waited ${ms} ms`);
+    assert.deepEqual(snap(file), before);
+  } finally { fs.rmSync(lockOf(file), { force: true }); }
+});
+
+test('lock 12: a write that starts and finishes while verify is reading is noticed, and the read is repeated: no false "changed outside"', () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const read = fs.readFileSync;
+  let fired = false;
+  fs.readFileSync = (f, ...r) => { // the docx read: a whole edit lands right after it, before the ledger is read
+    const out = read(f, ...r);
+    if (!fired && f === file) { fired = true; fs.readFileSync = read; bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A); }
+    return out;
+  };
+  try { assert.deepEqual(bo.verify(file), { ok: true, problems: [] }); } finally { fs.readFileSync = read; }
+  assert.ok(fired && hasText(file, TEXT));
 });
 
 /** Two children open a document that has no ledger yet, released together. */

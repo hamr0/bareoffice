@@ -1,7 +1,8 @@
 // The audit store. bareoffice writes exactly three kinds of file besides the document itself:
 //   <home>/<absolute path of the document, mirrored>.jsonl   one signed hash-chained ledger per document
 //   <home>/key (0600) and <home>/key.pub                      the operator's signing key
-// plus, only while a write is in flight, <ledger>.lock (the write lock, see withLock). Nothing else: no index, no ID cache, no object folder, no repair log. (PRD section 3.)
+// plus, only while a write is in flight, <ledger>.lock (the write lock, see withLock) and key.lock (while the key is first made).
+// Writers (open, edit, cite, key creation) take the lock; verify never writes: it waits for no lock and re-checks (readSettled). Nothing else: no index, no ID cache, no object folder, no repair log. (PRD section 3.)
 import { generateKeyPairSync, createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -137,7 +138,8 @@ function alive(pid) {
 
 /**
  * A lock is stale when its owner pid is dead on this machine. A live pid is never stolen, however old the lock: a slow
- * writer keeps its lock. Only a lock with no readable pid is judged by age (older than LOCK_STALE_MS). Residual: a pid
+ * writer keeps its lock. A lock holding our own pid is stale: withLock is synchronous and not reentrant, so we never ask
+ * while holding it. Only a lock with no readable pid is judged by age (older than LOCK_STALE_MS). Residual: a pid
  * reused by an unrelated process after a crash, or a lock from another machine's pid space, is not told apart; and two
  * waiters that both see the same stale lock can race on the takeover.
  * @param {string} lock
@@ -145,7 +147,7 @@ function alive(pid) {
 function staleLock(lock) {
   try {
     const pid = Number(fs.readFileSync(lock, 'utf8'));
-    if (Number.isInteger(pid) && pid > 0) return !alive(pid);
+    if (Number.isInteger(pid) && pid > 0) return pid === process.pid || !alive(pid);
     return Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS;
   } catch { return false; } // gone already: the next create attempt will tell
 }
@@ -167,11 +169,41 @@ export function withLock(p, fn) {
     try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 }); break; } catch (e) {
       if (/** @type {any} */ (e).code !== 'EEXIST') throw e;
       if (staleLock(lock)) { fs.rmSync(lock, { force: true }); continue; }
-      if (Date.now() > end) throw new Error('ledger is busy: another process is writing this document, try again');
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      if (Date.now() > end) throw busy(lock);
+      sleep10();
     }
   }
   try { return fn(); } finally { fs.rmSync(lock, { force: true }); }
+}
+
+/** @param {string} lock */
+const busy = (lock) => new Error(`ledger is busy: another process is writing this document, try again (if none is, delete ${lock})`);
+const sleep10 = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+const ledgerStamp = (/** @type {string} */ p) => { try { const st = fs.statSync(p); return `${st.size}:${st.mtimeMs}`; } catch { return ''; } };
+
+/**
+ * Run the reads in `fn` without ever writing: wait until `<ledger>.lock` is absent (a stale one counts as absent and is
+ * left alone), read, then confirm the lock is still absent and the ledger has not changed; otherwise read again. The
+ * reader's counterpart to withLock: no lock file is created, so it works on a read-only store. Throws 'ledger is busy'
+ * if it cannot settle within LOCK_WAIT_MS.
+ * @template T
+ * @param {string} p the ledger
+ * @param {() => T} fn
+ * @returns {T}
+ */
+export function readSettled(p, fn) {
+  const lock = `${p}.lock`;
+  const free = () => !fs.existsSync(lock) || staleLock(lock);
+  const end = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    if (free()) {
+      const before = ledgerStamp(p);
+      const out = fn();
+      if (free() && ledgerStamp(p) === before) return out;
+    }
+    if (Date.now() > end) throw busy(lock);
+    sleep10();
+  }
 }
 
 /**
