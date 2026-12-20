@@ -214,8 +214,10 @@ function speed() {
   const PARAGRAPHS = 1500;
   const RUNS = 5;
   /** Budget in ms per step: about 5x the typical median measured on the author's machine (6 walks, 2026-12-20,
-   * warm-up run dropped: first open ~58, open again ~55, find ~8, edit ~60, cite ~53, verify ~61, history ~2.4). A budget catches a
-   * real slowdown, not a noisy machine. checkCite is about 0.15 ms, so its budget is a 2 ms floor rather than 5x. */
+   * warm-up run dropped: first open ~58, open again ~55, find ~8, edit ~60, cite ~53, verify ~61, history ~2.4). Medians since
+   * (2026-12-20, 3 walks): first open ~34-44, open again ~33-40, find ~5-9, edit ~38-42, cite ~32-37, verify ~36-38, history ~1.7,
+   * so the headroom today is about 6-9x, not 5x. A budget catches a real slowdown, not a noisy machine. checkCite is about
+   * 0.1 ms, so its budget is a 2 ms floor rather than 5x. */
   const BUDGET_MS = { 'first open': 300, 'open again': 280, find: 40, edit: 300, cite: 270, checkCite: 2, verify: 310, history: 12 };
   const body = Array.from({ length: PARAGRAPHS }, (_, i) => `<w:p><w:r><w:t>Paragraph ${i + 1} has its own words alpha${i + 1} beta${i + 1} gamma${i + 1}.</w:t></w:r></w:p>`).join('');
   const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
