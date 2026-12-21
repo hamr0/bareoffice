@@ -64,7 +64,8 @@ One ledger per document. Each line has a `signed` part (seq, prev hash, time, ac
 - `find` and `cite` read the file; a quote must match exactly, including case and spacing.
 - `cite` returns the full chunk text with the proof, so a citation is as private as the paragraph it carries.
 - Macro-enabled files (.docm, VBA parts) are readable, never edited.
-- Files over 128 MiB are refused.
+- Files over 128 MiB are refused. So is a document.xml with an unclosed `<w:t>` (`open` throws `unclosed <w:t>`).
+- A paragraph that holds a text box is not editable, and that includes a text box holding a table: the paragraph's text is only the text outside the box, and each paragraph inside the box is its own chunk.
 - Two processes on one document: each write takes a short lock (`<ledger>.lock`, in the store). A second writer waits up to 2 s, then throws `ledger is busy`; a writer whose handle is behind the other's edit throws `ledger moved on`: open again. `open` takes the same lock for its reads. `verify` takes no lock and writes nothing (it works on a read-only store): it waits until no lock exists, reads, and re-checks, so it never sees a write half done; it too throws `ledger is busy` after 2 s. The error names the lock file: delete it only if no bareoffice process is running. A lock whose process is dead (or is our own) is taken over; one whose process is alive never is, however long it is held.
 
 ## Constraints

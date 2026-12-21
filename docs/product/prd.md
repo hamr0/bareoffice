@@ -191,7 +191,8 @@ Speed is measured, not assumed: open, edit and verify times on a 100-page .docx.
 - not a zip, truncated, a bad crc, corrupted deflate
 - zip bombs, both an honest and a lying declared size
 - encrypted entries and zip64
-- text boxes, tabs-only paragraphs, tabs or newlines in new text
+- text boxes (a table inside a text box counts too: its paragraphs are chunks of their own and the outer paragraph's text leaves them out), tabs-only paragraphs, tabs or newlines in new text
+- an unclosed `<w:t>` (`unclosed <w:t>`); each paragraph is read from its own bytes only, so hostile input cannot make `open` quadratic
 - deleting a section break or the last paragraph in a table cell
 - unknown chunk IDs, and a missing signing key
 

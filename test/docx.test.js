@@ -83,3 +83,12 @@ test('table cell guard: paragraphs outside any cell, and one cell next to anothe
   assert.doesNotThrow(del(inner, 'c2b'));
   assert.throws(del(inner, 'c1'), /last paragraph in a table cell/);
 });
+
+test('text box holding a table: the outer paragraph is not a leaf, its text leaves out the cell, the cell paragraph is its own chunk', () => {
+  const { xml, paras } = ps(`<w:p>${run('outer')}<w:tbl><w:tr><w:tc><w:p>${run('cell')}</w:p></w:tc></w:tr></w:tbl></w:p>`);
+  assert.equal(paras.length, 2);
+  assert.deepEqual([paras[0].leaf, paras[0].text], [false, 'outer']);
+  assert.deepEqual([paras[1].leaf, paras[1].text], [true, 'cell']);
+  assert.throws(() => replaceText(xml, paras[0], 'changed'), /text box: edit refused/);
+  assert.equal(paragraphs(replaceText(xml, paras[1], 'edited'))[1].text, 'edited');
+});

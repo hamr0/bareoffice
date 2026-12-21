@@ -18,8 +18,10 @@ const encode = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/
 
 // Paragraphs, table cells and nested tables, in one pass. `<w:tc(?=[\s>/])` does not match <w:tcPr>, nor <w:tbl...> <w:tblPr>.
 const TAG = /<w:p(?=[\s>/])[^>]*?(\/?)>|<\/w:p>|<w:tc(?=[\s>/])[^>]*>|<\/w:tc>|<w:tbl(?=[\s>/])[^>]*>/g;
-// `<w:t(?:\s[^>]*[^>/])?>` does not match a self-closed `<w:t />` (it would swallow text up to the next </w:t>).
-const SEG = /<w:t(?:\s[^>]*[^>/])?>([\s\S]*?)<\/w:t>|<w:tab(?=[\s/])[^>]*\/>|<w:(?:br|cr)(?=[\s/])[^>]*\/>/g;
+// What one paragraph holds, searched in its own gaps only: a <w:t> opening tag (group 1), a tab, a line break.
+// A self-closed `<w:t />` matches here too and is skipped after the match: a regex that refused it would rescan it from every `<w:t `.
+const OWN = /(<w:t(?:\s[^>]*)?>)|<w:tab(?=[\s/])[^>]*\/>|<w:(?:br|cr)(?=[\s/])[^>]*\/>/g;
+const PPR = /\s*<w:pPr>/y;
 
 /**
  * @typedef {object} Seg
@@ -36,7 +38,7 @@ const SEG = /<w:t(?:\s[^>]*[^>/])?>([\s\S]*?)<\/w:t>|<w:tab(?=[\s/])[^>]*\/>|<w:
  * @property {number} start xml offset of <w:p
  * @property {number} end xml offset after </w:p>
  * @property {number} openEnd xml offset after the opening tag
- * @property {boolean} leaf holds no nested paragraph (no text box)
+ * @property {boolean} leaf holds no nested paragraph (no text box); a paragraph inside a table cell inside it counts as nested
  * @property {Seg[]} segs
  * @property {string} text
  * @property {boolean} mustStay deleting it would leave a table cell without a closing paragraph
@@ -49,56 +51,76 @@ const SEG = /<w:t(?:\s[^>]*[^>/])?>([\s\S]*?)<\/w:t>|<w:tab(?=[\s/])[^>]*\/>|<w:
  */
 export function paragraphs(xml) {
   /** @type {any[]} */ const spans = [];
-  /** @type {any[]} */ const stack = []; // open paragraphs and cells
+  /** @type {any[]} */ const stack = []; // open paragraphs and cells; `up` is the nearest paragraph around an entry, cells skipped
+  const tags = xml.slice(0, xml.lastIndexOf('>') + 1); // a `<w:p ` with no `>` after it would otherwise scan to the end each time
   TAG.lastIndex = 0;
-  for (let m = TAG.exec(xml); m; m = TAG.exec(xml)) {
+  for (let m = TAG.exec(tags); m; m = TAG.exec(tags)) {
     const t = m[0];
     const top = stack[stack.length - 1];
+    const up = !top ? null : top.kind === 'p' ? top : top.up;
     if (t === '</w:p>') {
       const s = stack.pop();
       if (!s || s.kind !== 'p') throw new Error('unbalanced </w:p>');
       s.end = m.index + t.length;
-      if (stack.length && stack[stack.length - 1].kind === 'p') stack[stack.length - 1].children.push(s);
+      if (s.up) s.up.children.push(s);
     } else if (t === '</w:tc>') {
       if (!top || top.kind !== 'tc') throw new Error('unbalanced </w:tc>');
       stack.pop();
     } else if (t.startsWith('<w:tc')) {
-      stack.push({ kind: 'tc', kids: [] });
+      stack.push({ kind: 'tc', kids: [], up });
     } else if (t.startsWith('<w:tbl')) {
       if (top && top.kind === 'tc') top.kids.push('tbl');
     } else {
-      const s = { kind: 'p', start: m.index, openEnd: m.index + t.length, end: -1, children: [], cell: top && top.kind === 'tc' ? top : null };
+      const s = { kind: 'p', start: m.index, openEnd: m.index + t.length, end: -1, children: [], up, cell: top && top.kind === 'tc' ? top : null };
       spans.push(s);
       if (s.cell) s.cell.kids.push(s);
-      if (m[1] === '/') { s.end = s.openEnd; if (top && top.kind === 'p') top.children.push(s); } else stack.push(s);
+      if (m[1] === '/') { s.end = s.openEnd; if (up) up.children.push(s); } else stack.push(s);
     }
   }
   if (stack.length) throw new Error('unclosed <w:p> or <w:tc>');
   for (const p of spans) {
-    const masked = p.children.map((/** @type {any} */ c) => [c.start, c.end]);
-    const pPr = /^\s*<w:pPr>[\s\S]*?<\/w:pPr>/.exec(xml.slice(p.openEnd, p.end));
-    if (pPr) masked.push([p.openEnd, p.openEnd + pPr[0].length]);
     p.leaf = p.children.length === 0;
     p.segs = [];
     let pos = 0;
-    SEG.lastIndex = p.openEnd;
-    for (let m = SEG.exec(xml); m && m.index < p.end; m = SEG.exec(xml)) {
-      if (masked.some(([a, b]) => m.index >= a && m.index < b)) continue;
-      if (m[1] !== undefined) {
-        const innerStart = m.index + m[0].indexOf('>') + 1;
-        const text = decode(m[1]);
-        p.segs.push({ kind: 't', tagStart: m.index, innerStart, innerEnd: innerStart + m[1].length, a: pos, b: pos + text.length, text });
-        pos += text.length;
-      } else {
-        p.segs.push({ kind: 'fixed', a: pos, b: pos + 1, text: m[0].startsWith('<w:tab') ? '\t' : '\n' });
-        pos += 1;
-      }
+    // The paragraph's own bytes: the gaps between its children. Nothing outside them is read, so the work stays linear.
+    const gaps = [];
+    let from = p.openEnd;
+    if (p.end > p.openEnd) {
+      for (const c of p.children) { gaps.push([from, c.start]); from = c.end; }
+      gaps.push([from, p.end - '</w:p>'.length]);
     }
+    gaps.forEach(([a, b], i) => {
+      let skip = 0;
+      let gap = xml.slice(a, b);
+      if (i === 0) { // <w:pPr> comes first; its <w:tab> entries are tab stops, so the search starts after it
+        PPR.lastIndex = 0;
+        const open = PPR.exec(gap);
+        const close = open ? gap.indexOf('</w:pPr>', open[0].length) : -1;
+        if (close >= 0) skip = close + '</w:pPr>'.length;
+      }
+      gap = gap.slice(0, gap.lastIndexOf('>') + 1); // a `<w:t ` with no `>` after it would otherwise scan to the end each time
+      OWN.lastIndex = skip;
+      for (let m = OWN.exec(gap); m; m = OWN.exec(gap)) {
+        if (m[1]?.endsWith('/>')) continue; // self-closed <w:t />: no text
+        if (m[1] !== undefined) {
+          const inner = m.index + m[0].length;
+          const close = gap.indexOf('</w:t>', inner);
+          if (close < 0) throw new Error('unclosed <w:t>');
+          const text = decode(gap.slice(inner, close));
+          p.segs.push({ kind: 't', tagStart: a + m.index, innerStart: a + inner, innerEnd: a + close, a: pos, b: pos + text.length, text });
+          pos += text.length;
+          OWN.lastIndex = close + '</w:t>'.length;
+        } else {
+          p.segs.push({ kind: 'fixed', a: pos, b: pos + 1, text: m[0].startsWith('<w:tab') ? '\t' : '\n' });
+          pos += 1;
+        }
+      }
+    });
     p.text = p.segs.map((/** @type {Seg} */ s) => s.text).join('');
     // A cell must end with a paragraph: the last paragraph of a cell may go only if a paragraph sits right before it.
     const kids = p.cell ? p.cell.kids : [];
     p.mustStay = !!p.cell && kids[kids.length - 1] === p && (kids.length < 2 || kids[kids.length - 2] === 'tbl');
-    delete p.children; delete p.cell;
+    delete p.children; delete p.cell; delete p.up;
   }
   return spans;
 }

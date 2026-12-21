@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as bo from '../src/index.js';
 import { readZip, replaceEntry } from '../src/zip.js';
-import { paragraphs, replaceText } from '../src/docx.js';
+import { paragraphs, replaceText, loadDocx } from '../src/docx.js';
 import {
   A, sha, sandbox, docXml, logPath, logLines, fixture, refused, idOf, makeZip, bodyXml, miniDocx, good, patchCentral,
 } from './helpers.js';
@@ -116,6 +116,49 @@ test('verify on a bomb that replaced a good file reports, never throws or inflat
   const v = bo.verify(file);
   assert.equal(v.ok, false);
   assert.ok(v.problems.some((p) => /file unreadable/.test(p)));
+});
+
+// ---------------------------------------------------------------- 4c2. hostile xml: each paragraph reads only its own bytes
+// Measured at n = 32000: the old scan took 4.9 s to 146 s per shape (4x per doubling), the fix 2 to 600 ms (2x per doubling).
+// The budget sits between the two, so a slow machine passes and a return to a quadratic scan does not.
+const N = 32000;
+const BUDGET_MS = 2000;
+const rep = (s, n) => s.repeat(n);
+const HOSTILE = {
+  'wide paragraph (one paragraph, many children)': '<w:p>' + rep('<w:p><w:r><w:t>a</w:t></w:r></w:p>', N) + '</w:p>',
+  'deep paragraphs (nested n levels)': rep('<w:p><w:r><w:t>a</w:t></w:r>', N) + rep('</w:p>', N),
+  'unclosed <w:pPr>': rep('<w:p><w:pPr><w:r><w:t>a</w:t></w:r>', N) + rep('</w:p>', N),
+  'paragraphs and cells nested alternately': rep('<w:p><w:tc>', N / 2) + rep('<w:t>a</w:t>', 4) + rep('</w:tc></w:p>', N / 2),
+  'self-closed <w:t /> tags that cannot be told from open ones': '<w:p>' + rep('<w:t ', N) + '/></w:p>',
+};
+for (const [name, inner] of Object.entries(HOSTILE)) {
+  test(`refuse: hostile xml, ${name}, is read in linear time`, () => {
+    const buf = miniDocx(inner);
+    const t0 = performance.now();
+    try { loadDocx(buf); } catch { /* a refusal is fine; a long wait is not */ }
+    const ms = performance.now() - t0;
+    assert.ok(ms < BUDGET_MS, `${name}: ${Math.round(ms)} ms for n=${N}`);
+  });
+}
+
+test('refuse: hostile xml, a truncated document of paragraph tags with no closing >, is read in linear time', () => {
+  const xml = rep('<w:p ', N); // a real docx ends in </w:document>, so this needs the bare xml
+  const t0 = performance.now();
+  paragraphs(xml);
+  const ms = performance.now() - t0;
+  assert.ok(ms < BUDGET_MS, `${Math.round(ms)} ms for n=${N}`);
+});
+
+test('refuse: an unclosed <w:t> is refused, and a hostile pile of them is refused fast', () => {
+  const one = sandbox(miniDocx('<w:p><w:r><w:t>kept</w:r></w:p><w:p><w:r><w:t>next</w:t></w:r></w:p>'));
+  refused(one.file, () => bo.open(one.file, A), /unclosed <w:t>/);
+  assert.equal(fs.existsSync(one.home), false);
+  // a `</w:t>` later in the same paragraph is the old reading: the text runs up to it
+  assert.equal(paragraphs(bodyXml('<w:p><w:t>a<w:b/>b</w:t></w:p>'))[0].text, 'a<w:b/>b');
+  const buf = miniDocx(rep('<w:p><w:r><w:t>x</w:r></w:p>', N) + '<w:p><w:r><w:t>y</w:t></w:r></w:p>');
+  const t0 = performance.now();
+  assert.throws(() => loadDocx(buf), /unclosed <w:t>/);
+  assert.ok(performance.now() - t0 < BUDGET_MS);
 });
 
 // ---------------------------------------------------------------- 4d. encrypted, zip64
