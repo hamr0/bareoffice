@@ -130,6 +130,7 @@ These limits are deliberate. They also go into `bareoffice.context.md`.
 4. **OTS proves when, not who.** The signature proves who. The actor name is fixed at start-up (D20), so it is only as honest as the setup that starts the agent.
 5. **Not proof against prompt injection.** A doc can hide instructions aimed at the agent. bareoffice labels all doc text as untrusted data in what it returns, and it never acts on that text. What the agent does with it is up to the agent.
 6. **The operator and the agent together can rewrite history before a stamp.** Only an outside witness stops that (Tessera, Module 6).
+7. **Ledgers made before version 0.1 do not carry across a change in how paragraphs are read.** A new reading can give an old paragraph a new hash (for example, a table inside a text box used to count as the outer paragraph's text). The ledger is not re-derived: `verify` reports `root recomputed from the file differs from last logged root_after`, and every edit on that document is refused. Move that document's ledger out of the store (keep it as the record of the old history) and `open` the document again: it starts a new ledger.
 
 ### File-safety basics (built in, not optional)
 
