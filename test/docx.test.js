@@ -92,3 +92,25 @@ test('text box holding a table: the outer paragraph is not a leaf, its text leav
   assert.throws(() => replaceText(xml, paras[0], 'changed'), /text box: edit refused/);
   assert.equal(paragraphs(replaceText(xml, paras[1], 'edited'))[1].text, 'edited');
 });
+
+test('text box guard: a box must keep a paragraph at its end, by the same rule as a table cell', () => {
+  const box = (inner) => `<w:p>${run('host')}<w:r><w:pict><w:txbxContent>${inner}</w:txbxContent></w:pict></w:r></w:p>`;
+  const p = (t) => `<w:p>${run(t)}</w:p>`;
+  const tbl = `<w:tbl><w:tr><w:tc>${p('cell')}</w:tc></w:tr></w:tbl>`;
+  assert.throws(del(box(p('only')), 'only'), /last paragraph in a text box/);
+  // two paragraphs: either may go, then the other stays
+  assert.doesNotThrow(del(box(p('one') + p('two')), 'one'));
+  const { xml, paras } = ps(box(p('one') + p('two')));
+  const gone = deleteParagraph(xml, paras[2]);
+  assert.throws(() => deleteParagraph(gone, paragraphs(gone)[1]), /last paragraph in a text box/);
+  // [table, p]: the closing paragraph stays; [p, table, p]: the first may go
+  assert.throws(del(box(tbl + p('closing')), 'closing'), /last paragraph in a text box/);
+  assert.doesNotThrow(del(box(p('head') + tbl + p('tail')), 'head'));
+  assert.throws(del(box(p('head') + tbl + p('tail')), 'tail'), /last paragraph in a text box/);
+  // the cell inside a box is still guarded as a cell; a box inside a cell as a box
+  assert.throws(del(box(tbl + p('closing')), 'cell'), /last paragraph in a table cell/);
+  assert.throws(del(`<w:tbl><w:tr><w:tc>${box(p('in'))}</w:tc></w:tr></w:tbl>`, 'in'), /last paragraph in a text box/);
+  // a paragraph after the box, and a self-closed box, are not affected
+  assert.doesNotThrow(del(box(p('only')) + p('after'), 'after'));
+  assert.doesNotThrow(del(`<w:p><w:r><w:txbxContent/></w:r></w:p>${p('next')}`, 'next'));
+});

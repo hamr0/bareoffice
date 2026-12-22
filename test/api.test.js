@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as bo from '../src/index.js';
+import { paragraphs } from '../src/docx.js';
 import { A, sha, sandbox, fixture, refused, docXml, logPath, rawLines, filesUnder, miniDocx } from './helpers.js';
 
 test('actor: required, a non-empty string, and never "unknown" (that name is reserved for outside lines)', () => {
@@ -216,3 +217,76 @@ test('checkCite never throws on a malformed citation', () => {
   }
 });
 
+
+// A text box nests its paragraphs inside the host paragraph, so "the next paragraph" after the host is inside the box.
+const para = (t, more = '') => `<w:p><w:r><w:t>${t}</w:t></w:r>${more}</w:p>`;
+const box = (inner) => `<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${inner}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`;
+const boxDoc = (inner) => sandbox(miniDocx(`${para('host', box(inner))}${para('tail')}`));
+const texts = (file) => paragraphs(docXml(file)).map((p) => p.text);
+
+test('insertAfter on a text box host, with the box\'s own words: the box keeps its ID and place, the new paragraph comes after it', () => {
+  const { file } = boxDoc(para('same words'));
+  const doc = bo.open(file, A);
+  const [host, inBox, tail] = doc.ids.map((x) => x.id);
+  bo.edit(doc, { op: 'insertAfter', chunk: host, text: 'same words' }, A);
+  const added = doc.ids[2].id;
+  assert.deepEqual(doc.ids.map((x) => x.id), [host, inBox, added, tail]);
+  assert.ok(![host, inBox, tail].includes(added));
+  assert.equal(bo.history(file).at(-1).changes[0].addr, 'p:3');
+  bo.edit(doc, { op: 'replace', chunk: added, text: 'changed' }, A);
+  assert.deepEqual(texts(file), ['host', 'same words', 'changed', 'tail']);
+  assert.match(docXml(file), /<w:txbxContent><w:p><w:r><w:t>same words<\/w:t>/, 'the text box was edited');
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  assert.deepEqual(bo.open(file, A).ids, doc.ids);
+  assert.ok(bo.history(file).every((e) => e.op !== 'outside'));
+});
+
+test('insertAfter on a text box host counts past every paragraph in the box (several, a table, a box in the box)', () => {
+  const table = `<w:tbl><w:tr><w:tc>${para('cell')}</w:tc></w:tr></w:tbl>`;
+  const { file } = boxDoc(`${para('one', box(para('deep')))}${table}${para('two')}`);
+  const doc = bo.open(file, A);
+  const before = doc.ids.map((x) => x.id);
+  bo.edit(doc, { op: 'insertAfter', chunk: before[0], text: 'new' }, A);
+  assert.deepEqual(texts(file), ['host', 'one', 'deep', 'cell', 'two', 'new', 'tail']);
+  assert.equal(bo.history(file).at(-1).changes[0].addr, 'p:6');
+  assert.deepEqual(doc.ids.map((x) => x.id).filter((id) => before.includes(id)), before);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  assert.deepEqual(bo.open(file, A).ids, doc.ids);
+  assert.ok(bo.history(file).every((e) => e.op !== 'outside'));
+});
+
+// D29: the signed part of an insert line records which chunk the caller pointed at.
+test('D29: insert lines sign the anchor chunk and history returns it; no other op has one', () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const [a, b] = [doc.ids[3].id, doc.ids[5].id];
+  bo.edit(doc, { op: 'insertAfter', chunk: a, text: 'after a' }, A);
+  bo.edit(doc, { op: 'insertBefore', chunk: b, text: 'before b' }, A);
+  bo.edit(doc, { op: 'replace', chunk: a, text: 'replaced' }, A);
+  bo.cite(doc, a, 'replaced', A);
+  bo.edit(doc, { op: 'delete', chunk: b }, A);
+  const want = [undefined, a, b, undefined, undefined, undefined];
+  assert.deepEqual(rawLines(file).map((l) => l.signed.anchor), want);
+  assert.deepEqual(rawLines(file).map((l) => 'anchor' in l.signed), want.map((x) => x !== undefined));
+  assert.deepEqual(bo.history(file).map((e) => e.anchor), want);
+  assert.deepEqual(bo.history(file).map((e) => 'anchor' in e), want.map((x) => x !== undefined));
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('D29: altering or removing the anchor in the ledger fails verify', () => {
+  for (const k of [1, 2]) {
+    for (const tamper of [(s, other) => { s.anchor = other; }, (s) => { delete s.anchor; }]) {
+      const { file } = sandbox(fixture('fixture'));
+      const doc = bo.open(file, A);
+      bo.edit(doc, { op: 'insertAfter', chunk: doc.ids[3].id, text: 'x' }, A);
+      bo.edit(doc, { op: 'insertBefore', chunk: doc.ids[5].id, text: 'y' }, A);
+      const lines = rawLines(file);
+      assert.ok(lines[k].signed.anchor, 'the line has no anchor to tamper with');
+      tamper(lines[k].signed, doc.ids[0].id);
+      write(file, lines);
+      const v = bo.verify(file);
+      assert.equal(v.ok, false);
+      assert.ok(v.problems.includes(`line ${k + 1}: bad signature`), v.problems.join('|'));
+    }
+  }
+});

@@ -16,8 +16,8 @@ const decode = (s) => s.replace(ENTITY, (_, e) => (
 /** @param {string} s */
 const encode = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-// Paragraphs, table cells and nested tables, in one pass. `<w:tc(?=[\s>/])` does not match <w:tcPr>, nor <w:tbl...> <w:tblPr>.
-const TAG = /<w:p(?=[\s>/])[^>]*?(\/?)>|<\/w:p>|<w:tc(?=[\s>/])[^>]*>|<\/w:tc>|<w:tbl(?=[\s>/])[^>]*>/g;
+// Paragraphs, table cells, text box contents and nested tables, in one pass. `<w:tc(?=[\s>/])` does not match <w:tcPr>, nor <w:tbl...> <w:tblPr>.
+const TAG = /<w:p(?=[\s>/])[^>]*?(\/?)>|<\/w:p>|<w:tc(?=[\s>/])[^>]*>|<\/w:tc>|<w:tbl(?=[\s>/])[^>]*>|<w:txbxContent(?=[\s>/])[^>]*>|<\/w:txbxContent>/g;
 // What one paragraph holds, searched in its own gaps only: a <w:t> opening tag (group 1), a tab, a line break.
 // A self-closed `<w:t />` matches here too and is skipped after the match: a regex that refused it would rescan it from every `<w:t `.
 const OWN = /(<w:t(?:\s[^>]*)?>)|<w:tab(?=[\s/])[^>]*\/>|<w:(?:br|cr)(?=[\s/])[^>]*\/>/g;
@@ -41,7 +41,7 @@ const PPR = /\s*<w:pPr>/y;
  * @property {boolean} leaf holds no nested paragraph (no text box); a paragraph inside a table cell inside it counts as nested
  * @property {Seg[]} segs
  * @property {string} text
- * @property {boolean} mustStay deleting it would leave a table cell without a closing paragraph
+ * @property {'table cell'|'text box'|null} mustStay deleting it would leave this container without a closing paragraph
  */
 
 /**
@@ -51,7 +51,7 @@ const PPR = /\s*<w:pPr>/y;
  */
 export function paragraphs(xml) {
   /** @type {any[]} */ const spans = [];
-  /** @type {any[]} */ const stack = []; // open paragraphs and cells; `up` is the nearest paragraph around an entry, cells skipped
+  /** @type {any[]} */ const stack = []; // open paragraphs, cells and text boxes; `up` is the nearest paragraph around an entry, cells and boxes skipped
   const tags = xml.slice(0, xml.lastIndexOf('>') + 1); // a `<w:p ` with no `>` after it would otherwise scan to the end each time
   TAG.lastIndex = 0;
   for (let m = TAG.exec(tags); m; m = TAG.exec(tags)) {
@@ -66,18 +66,23 @@ export function paragraphs(xml) {
     } else if (t === '</w:tc>') {
       if (!top || top.kind !== 'tc') throw new Error('unbalanced </w:tc>');
       stack.pop();
+    } else if (t === '</w:txbxContent>') {
+      if (!top || top.kind !== 'box') throw new Error('unbalanced </w:txbxContent>');
+      stack.pop();
     } else if (t.startsWith('<w:tc')) {
       stack.push({ kind: 'tc', kids: [], up });
+    } else if (t.startsWith('<w:txbxContent')) {
+      if (!t.endsWith('/>')) stack.push({ kind: 'box', kids: [], up });
     } else if (t.startsWith('<w:tbl')) {
-      if (top && top.kind === 'tc') top.kids.push('tbl');
+      if (top && top.kind !== 'p') top.kids.push('tbl');
     } else {
-      const s = { kind: 'p', start: m.index, openEnd: m.index + t.length, end: -1, children: [], up, cell: top && top.kind === 'tc' ? top : null };
+      const s = { kind: 'p', start: m.index, openEnd: m.index + t.length, end: -1, children: [], up, holder: top && top.kind !== 'p' ? top : null };
       spans.push(s);
-      if (s.cell) s.cell.kids.push(s);
+      if (s.holder) s.holder.kids.push(s);
       if (m[1] === '/') { s.end = s.openEnd; if (up) up.children.push(s); } else stack.push(s);
     }
   }
-  if (stack.length) throw new Error('unclosed <w:p> or <w:tc>');
+  if (stack.length) throw new Error('unclosed <w:p>, <w:tc> or <w:txbxContent>');
   for (const p of spans) {
     p.leaf = p.children.length === 0;
     p.segs = [];
@@ -118,10 +123,11 @@ export function paragraphs(xml) {
       }
     });
     p.text = p.segs.map((/** @type {Seg} */ s) => s.text).join('');
-    // A cell must end with a paragraph: the last paragraph of a cell may go only if a paragraph sits right before it.
-    const kids = p.cell ? p.cell.kids : [];
-    p.mustStay = !!p.cell && kids[kids.length - 1] === p && (kids.length < 2 || kids[kids.length - 2] === 'tbl');
-    delete p.children; delete p.cell; delete p.up;
+    // A cell or text box must end with a paragraph: its last one may go only if a paragraph sits right before it.
+    const kids = p.holder ? p.holder.kids : [];
+    const closing = kids[kids.length - 1] === p && (kids.length < 2 || kids[kids.length - 2] === 'tbl');
+    p.mustStay = !closing ? null : p.holder.kind === 'tc' ? 'table cell' : 'text box';
+    delete p.children; delete p.holder; delete p.up;
   }
   return spans;
 }
@@ -226,7 +232,7 @@ export const insertBefore = (xml, p, text) => xml.slice(0, p.start) + newParagra
 /** @param {string} xml @param {Para} p */
 export function deleteParagraph(xml, p) {
   if (/<w:sectPr/.test(xml.slice(p.start, p.end))) throw new Error('paragraph holds a section break: delete refused');
-  if (p.mustStay) throw new Error('last paragraph in a table cell: delete refused');
+  if (p.mustStay) throw new Error(`last paragraph in a ${p.mustStay}: delete refused`);
   return xml.slice(0, p.start) + xml.slice(p.end);
 }
 

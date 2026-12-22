@@ -303,3 +303,15 @@ test('docx: spaced self-closed <w:t /> does not swallow neighbouring text', () =
   // normal tags with attributes still parse
   assert.equal(paragraphs(bodyXml('<w:p><w:r><w:t xml:space="preserve"> a </w:t></w:r></w:p>'))[0].text, ' a ');
 });
+
+test('refuse: delete of the only paragraph in a text box, file and ledger unchanged; one of two still deletes', () => {
+  const { file } = sandbox(fixture('special'));
+  const doc = bo.open(file, A);
+  const only = idOf(doc, file, 'inner box');
+  refused(file, () => bo.edit(doc, { op: 'delete', chunk: only }, A), /last paragraph in a text box: delete refused/);
+  bo.edit(doc, { op: 'insertAfter', chunk: only, text: 'second in the box' }, A);
+  bo.edit(doc, { op: 'delete', chunk: only }, A);
+  assert.ok(paragraphs(docXml(file)).some((p) => p.text === 'second in the box'));
+  refused(file, () => bo.edit(doc, { op: 'delete', chunk: idOf(doc, file, 'second in the box') }, A), /last paragraph in a text box: delete refused/);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});

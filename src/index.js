@@ -119,7 +119,7 @@ function assertFresh(/** @type {Doc} */ doc) {
  * Edit one chunk in place. Write order is intent first: the signed ledger line, then the file (atomic). The line is
  * the intent; if the file never follows, the next open() logs the difference as `outside`.
  * @when You must change the document: replace, insertAfter, insertBefore or delete one chunk, found by its ID. Only the touched paragraph's XML changes.
- * @fails Throws on a bad actor, a macro-enabled file, an unknown chunk, an unknown op, an edit that changes nothing, a replace on a paragraph that holds a text box (a text box with a table counts: the paragraph's text excludes the box, and the paragraphs inside it are chunks of their own), an insertAfter or delete on such a paragraph (refused with 'edit would not apply cleanly: refused'; insertBefore is allowed), or a file changed since open (open it again). If another process holds the document's write lock for over 2 seconds it throws 'ledger is busy' (try again); if another process edited first it throws 'ledger moved on since this document was opened' (open again). If the file cannot be written after the ledger line, it throws and asks you to open again. A refusal changes neither the file nor the ledger.
+ * @fails Throws on a bad actor, a macro-enabled file, an unknown chunk, an unknown op, an edit that changes nothing, a replace on a paragraph that holds a text box (a text box with a table counts: the paragraph's text excludes the box, and the paragraphs inside it are chunks of their own), a delete of such a paragraph (refused with 'edit would not apply cleanly: refused'; insertBefore and insertAfter are allowed, and insertAfter lands after the box), a delete of a paragraph that holds a section break, a delete that would leave a table cell or a text box without a closing paragraph, or a file changed since open (open it again). If another process holds the document's write lock for over 2 seconds it throws 'ledger is busy' (try again); if another process edited first it throws 'ledger moved on since this document was opened' (open again). If the file cannot be written after the ledger line, it throws and asks you to open again. A refusal changes neither the file nor the ledger.
  * @param {Doc} doc
  * @param {Op} op
  * @param {{actor: string}} opts
@@ -144,6 +144,7 @@ export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
     /** @type {string} */ let next;
     /** @type {import('./types.js').Change} */ let change;
     /** @type {string[]} */ let texts;
+    /** @type {string|undefined} */ let anchor; // inserts only: the chunk the caller pointed at (D29)
     const old = (/** @type {number} */ i) => `sha256:${doc.ids[i].h}`;
     if (op.op === 'replace') {
       const i = at(op.chunk);
@@ -153,8 +154,11 @@ export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
     } else if (op.op === 'insertAfter' || op.op === 'insertBefore') {
       const i = at(op.chunk);
       next = (op.op === 'insertAfter' ? insertAfter : insertBefore)(xml, paras[i], op.text);
-      change = { chunk: newId(), addr: `p:${(op.op === 'insertAfter' ? i + 1 : i) + 1}`, before: null, after: `sha256:${sha(op.text)}` };
+      let to = i; // where the new paragraph lands: after `i` means after the paragraphs inside it (a text box) too
+      if (op.op === 'insertAfter') do to += 1; while (to < paras.length && paras[to].start < paras[i].end);
+      change = { chunk: newId(), addr: `p:${to + 1}`, before: null, after: `sha256:${sha(op.text)}` };
       texts = [op.text];
+      anchor = op.chunk;
     } else if (op.op === 'delete') {
       const i = at(op.chunk);
       next = deleteParagraph(xml, paras[i]);
@@ -168,7 +172,7 @@ export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
     if (after.length !== ids.length || after.some((h, k) => h !== ids[k].h)) throw new Error('edit would not apply cleanly: refused');
     const out = replaceEntry(zip, DOC_XML, Buffer.from(next, 'utf8'));
     const rootBefore = rootOf(doc.ids);
-    appendLine(doc.ledger, { actor, op: op.op, changes: [change], text: textMap(texts), rootBefore, rootAfter: rootOf(ids), fileAfter: `sha256:${sha(out)}` });
+    appendLine(doc.ledger, { actor, op: op.op, changes: [change], text: textMap(texts), rootBefore, rootAfter: rootOf(ids), fileAfter: `sha256:${sha(out)}`, anchor });
     try {
       writeAtomic(doc.path, out, fs.statSync(doc.path).mode & 0o777);
     } catch (e) {
@@ -357,12 +361,12 @@ export function verify(file) {
 }
 
 /**
- * The ledger read back, with before/after texts from its text maps (null when redacted). A `cite` event also carries `quote`: the quoted words, or null when redacted or not matching its signed `quote_hash`. One chunk, or the whole document.
+ * The ledger read back, with before/after texts from its text maps (null when redacted). A `cite` event also carries `quote`: the quoted words, or null when redacted or not matching its signed `quote_hash`. An `insertAfter` or `insertBefore` event carries `anchor`: the chunk ID the caller pointed at. One chunk, or the whole document.
  * @when You need to know who changed what and when: the whole timeline of the document, or of one chunk by its ID (the ID survives inserts and deletes).
  * @fails Throws if the path is refused, there is no ledger for the file ('no log for this file'), or a ledger line is not valid JSON (run verify). A redacted text comes back as null, not an error.
  * @param {string} file absolute path
  * @param {string} [chunkId]
- * @returns {{seq: number, ts: string, actor: string, op: string, quote?: string|null, changes: {chunk: string, addr: string, before: string|null, after: string|null, before_text: string|null, after_text: string|null}[]}[]}
+ * @returns {{seq: number, ts: string, actor: string, op: string, quote?: string|null, anchor?: string, changes: {chunk: string, addr: string, before: string|null, after: string|null, before_text: string|null, after_text: string|null}[]}[]}
  * @example
  * for (const e of history('/home/me/work/report.docx', chunkId)) console.log(e.seq, e.actor, e.op, e.changes[0].after_text);
  */
@@ -374,6 +378,7 @@ export function history(file, chunkId) {
   return lines.map((l, k) => ({ o: l.signed, k })).map(({ o, k }) => ({
     seq: o.seq, ts: o.ts, actor: o.actor, op: o.op,
     ...(o.quote_hash ? { quote: findText([lines[k]], o.quote_hash) } : {}),
+    ...(o.anchor ? { anchor: o.anchor } : {}),
     changes: o.changes.filter((c) => !chunkId || c.chunk === chunkId).map((c) => ({
       ...c, before_text: findText([lines[k]], c.before), after_text: findText([lines[k]], c.after),
     })),

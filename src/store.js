@@ -210,7 +210,7 @@ export function readSettled(p, fn) {
  * The only writer of ledger lines. Without `first` the line extends the chain; with it, the ledger must be empty
  * and the line becomes seq 0, carrying the document's path and its initial chunk list. The caller holds withLock.
  * @param {string} p the ledger
- * @param {{actor: string, op: string, changes: import('./types.js').Change[], text: Record<string,string>, rootBefore: string, rootAfter: string, fileAfter: string, quoteHash?: string, first?: {path: string, ids: import('./types.js').Chunk[]}}} line
+ * @param {{actor: string, op: string, changes: import('./types.js').Change[], text: Record<string,string>, rootBefore: string, rootAfter: string, fileAfter: string, quoteHash?: string, anchor?: string, first?: {path: string, ids: import('./types.js').Chunk[]}}} line
  */
 export function appendLine(p, line) {
   const last = checkTail(p, line.rootBefore);
@@ -227,6 +227,7 @@ export function appendLine(p, line) {
     root_after: line.rootAfter,
     file_after: line.fileAfter,
     ...(line.quoteHash ? { quote_hash: line.quoteHash } : {}),
+    ...(line.anchor ? { anchor: line.anchor } : {}),
     ...line.first,
   };
   const sig = `ed25519:${sign(null, Buffer.from(canon(signed)), signingKey()).toString('base64')}`;

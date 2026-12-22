@@ -22,6 +22,7 @@
  * @property {string} root_after
  * @property {string} file_after
  * @property {string} [quote_hash] cite lines only: sha256 of the quoted words (D27), so the ledger proves which words were quoted
+ * @property {string} [anchor] insertAfter and insertBefore lines only: the chunk ID the caller pointed at (D29)
  * @property {string} [path]
  * @property {Chunk[]} [ids]
  */
