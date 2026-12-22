@@ -63,6 +63,7 @@ Neither one leaves a trail you can trust. You can't tell **which cell or paragra
 | D27 | **The quote is signed.** A `cite` line's signed part carries `quote_hash`, so the ledger proves which words were quoted, not only which chunk. Swapping the stored quote fails `verify`, like an edit's text. (hamr, 2026-12-12) |
 | D28 | **An office document handler, not a file vetter.** bareoffice's promise: it never damages a file and never lies in the log. Checking a file for malware or hostile content is the job of whoever hands it over (they can run a scanner such as ClamAV first). What stays ours is the refusals already built: not a zip, broken, encrypted, zip bombs, over 128 MiB, and macro files read but never edited. A rigged file that makes a read slow is not a Module 0 defect: it damages nothing. No more work on the write lock in Module 0. Reviews of Module 0 are judged against this promise. (hamr, 2026-12-22) |
 | D29 | **Insert lines sign the anchor chunk.** An `insertAfter` or `insertBefore` line's signed part carries `anchor`, the chunk the caller pointed at, and `history` returns it. Why: the log should hold what was asked, not only the result. Cheap now, because nothing is released. (hamr, 2026-12-22) |
+| D30 | **A text box saved twice is read but not edited.** Word can store one text box twice inside `mc:AlternateContent`. Every edit on either copy is refused; find, cite and history work on both. Why: changing one copy makes apps show different words. Editing both together may come later if agents need it. (hamr, 2026-12-23) |
 | D19 | **The history follows a moved or renamed doc.** bareoffice finds the log whose last `file_after` matches the file's hash. (Claude's pick, not objected to; flip if wanted) |
 
 ---
@@ -198,6 +199,7 @@ Speed is measured, not assumed: open, edit and verify times on a 100-page .docx.
 - text boxes (a table inside a text box counts too: its paragraphs are chunks of their own and the outer paragraph's text leaves them out), tabs-only paragraphs, tabs or newlines in new text
 - an unclosed `<w:t>` (`unclosed <w:t>`); each paragraph is read from its own bytes only, so paragraphs never rescan each other. That does not make every hostile input fast: many `<w:tab `, `<w:br ` or `<w:cr ` openers before one `>` are still quadratic (a docx under 500 bytes took 2.5 s; D28, Module 1)
 - deleting a section break or the last paragraph in a table cell or a text box
+- any edit on a paragraph in a text box that Word saved twice (D30)
 - unknown chunk IDs, and a missing signing key
 
 **Bugs the new tests found, now fixed:**
@@ -270,6 +272,8 @@ The library lives in `src/`: 1124 lines, zero runtime dependencies. It has 60 te
 | 6 | **Tessera add-on**: send the same last-line hash to a Tessera log | Can we switch it on without changing old logs? |
 
 **Module 1 also takes the slow-file freeze (D28):** one slow file must not freeze the server. Try first a time limit per file (parse in a worker, stop and refuse when it is too slow), before considering any reader rewrite. The time limit is something to test, not proven. Known slow shapes: many unclosed `<w:tab `, `<w:br ` or `<w:cr ` (`OWN` in `src/docx.js`), and an edit touching thousands of runs (`replaceText`).
+
+**Module 1 also takes `move` (hamr, 2026-12-23):** move a paragraph to another place and keep its chunk ID, logged as one signed `move` line. Today a move is a delete plus an insert, so the paragraph gets a new ID, its history breaks in two, and formatting inside it can be lost. It is a new op, so lines already written do not change. Exact fields and refusals are settled when Module 1 is specced.
 
 The order of modules 2 to 6 can change after Module 0's result.
 

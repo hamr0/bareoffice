@@ -119,7 +119,7 @@ function assertFresh(/** @type {Doc} */ doc) {
  * Edit one chunk in place. Write order is intent first: the signed ledger line, then the file (atomic). The line is
  * the intent; if the file never follows, the next open() logs the difference as `outside`.
  * @when You must change the document: replace, insertAfter, insertBefore or delete one chunk, found by its ID. Only the touched paragraph's XML changes.
- * @fails Throws on a bad actor, a macro-enabled file, an unknown chunk, an unknown op, an edit that changes nothing, a replace on a paragraph that holds a text box (a text box with a table counts: the paragraph's text excludes the box, and the paragraphs inside it are chunks of their own), a delete of such a paragraph (refused with 'edit would not apply cleanly: refused'; insertBefore and insertAfter are allowed, and insertAfter lands after the box), a delete of a paragraph that holds a section break, a delete that would leave a table cell or a text box without a closing paragraph, or a file changed since open (open it again). If another process holds the document's write lock for over 2 seconds it throws 'ledger is busy' (try again); if another process edited first it throws 'ledger moved on since this document was opened' (open again). If the file cannot be written after the ledger line, it throws and asks you to open again. A refusal changes neither the file nor the ledger.
+ * @fails Throws on a bad actor, a macro-enabled file, an unknown chunk, an unknown op, an edit that changes nothing, a replace on a paragraph that holds a text box (a text box with a table counts: the paragraph's text excludes the box, and the paragraphs inside it are chunks of their own), a delete of such a paragraph (refused with 'edit would not apply cleanly: refused'; insertBefore and insertAfter are allowed, and insertAfter lands after the box), any op (replace, insertAfter, insertBefore, delete) on a paragraph in a text box that Word saved twice (an AlternateContent with paragraphs in more than one branch: change it in Word), a delete of a paragraph that holds a section break, a delete that would leave a table cell or a text box without a closing paragraph, or a file changed since open (open it again). If another process holds the document's write lock for over 2 seconds it throws 'ledger is busy' (try again); if another process edited first it throws 'ledger moved on since this document was opened' (open again). If the file cannot be written after the ledger line, it throws and asks you to open again. A refusal changes neither the file nor the ledger.
  * @param {Doc} doc
  * @param {Op} op
  * @param {{actor: string}} opts
@@ -139,6 +139,8 @@ export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
     const at = (/** @type {unknown} */ cid) => {
       const i = doc.ids.findIndex((x) => x.id === cid);
       if (i < 0) throw new Error(`no such chunk: ${cid}`);
+      // every op finds its target here; editing one copy of a twin would make apps show different words (D30)
+      if (paras[i].twin) throw new Error('paragraph is in a text box that Word saved twice: edit refused, change it in Word');
       return i;
     };
     /** @type {string} */ let next;

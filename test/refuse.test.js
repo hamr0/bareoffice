@@ -130,6 +130,8 @@ const HOSTILE = {
   'unclosed <w:pPr>': rep('<w:p><w:pPr><w:r><w:t>a</w:t></w:r>', N) + rep('</w:p>', N),
   'paragraphs and cells nested alternately': rep('<w:p><w:tc>', N / 2) + rep('<w:t>a</w:t>', 4) + rep('</w:tc></w:p>', N / 2),
   'self-closed <w:t /> tags that cannot be told from open ones': '<w:p>' + rep('<w:t ', N) + '/></w:p>',
+  'nested twin AlternateContents': rep('<mc:AlternateContent><mc:Choice><w:p/></mc:Choice><mc:Fallback><w:p/>', N) + rep('</mc:Fallback></mc:AlternateContent>', N),
+  'unclosed mc tags with no closing >': '<w:p>' + rep('<mc:AlternateContent ', N) + rep('<mc:Choice ', N) + '</w:p>',
 };
 for (const [name, inner] of Object.entries(HOSTILE)) {
   test(`refuse: hostile xml, ${name}, is read in linear time`, () => {

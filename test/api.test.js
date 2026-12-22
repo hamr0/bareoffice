@@ -290,3 +290,94 @@ test('D29: altering or removing the anchor in the ledger fails verify', () => {
     }
   }
 });
+
+// Word saves one text box twice (mc:Choice and mc:Fallback). Changing one copy makes apps show different words, so
+// neither copy is edited (D30).
+const alt = (choice, fallback) => `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${choice}</mc:Choice>${fallback === undefined ? '' : `<mc:Fallback>${fallback}</mc:Fallback>`}</mc:AlternateContent></w:r>`;
+const altDoc = (content) => sandbox(miniDocx(`${para('host', content)}${para('tail')}`));
+const TWIN = /paragraph is in a text box that Word saved twice: edit refused, change it in Word/;
+const fourOps = (chunk) => [
+  { op: 'replace', chunk, text: 'changed' }, { op: 'insertAfter', chunk, text: 'changed' },
+  { op: 'insertBefore', chunk, text: 'changed' }, { op: 'delete', chunk },
+];
+const allRefused = (file, doc, i) => {
+  for (const op of fourOps(doc.ids[i].id)) refused(file, () => bo.edit(doc, op, A), TWIN);
+};
+
+test('D30: every edit on either copy of a text box saved twice is refused, file and ledger unchanged', () => {
+  // two paragraphs per copy, so a delete is not already stopped by the last-paragraph-in-a-box rule
+  const inner = para('Price 10') + para('each');
+  const { file } = altDoc(alt(box(inner), box(inner)));
+  const doc = bo.open(file, A);
+  assert.deepEqual(texts(file), ['host', 'Price 10', 'each', 'Price 10', 'each', 'tail']);
+  for (const i of [1, 2, 3, 4]) allRefused(file, doc, i);
+});
+
+test('D30: find and cite still work on a twin, and inserts around the paragraph that holds it still work', () => {
+  const { file } = altDoc(alt(box(para('Price 10')), box(para('Price 10'))));
+  const doc = bo.open(file, A);
+  const [host, one, two, tail] = doc.ids.map((x) => x.id);
+  assert.deepEqual(bo.find(doc, 'Price').map((h) => h.chunk), [one, two]);
+  assert.ok(bo.checkCite(bo.cite(doc, two, 'Price 10', A)));
+  bo.edit(doc, { op: 'insertBefore', chunk: host, text: 'above' }, A);
+  bo.edit(doc, { op: 'insertAfter', chunk: host, text: 'below' }, A);
+  bo.edit(doc, { op: 'replace', chunk: tail, text: 'end' }, A);
+  assert.deepEqual(texts(file), ['above', 'host', 'Price 10', 'Price 10', 'below', 'end']);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  assert.deepEqual(bo.open(file, A).ids, doc.ids);
+});
+
+test('D30: an AlternateContent with paragraphs in one branch only, or in none, is not a twin', () => {
+  const shape = '<v:shape/>';
+  for (const content of [
+    alt(box(para('only')), shape), alt(shape, box(para('only'))), alt(box(para('only'))),
+    `${alt(box(para('only')), '')}`.replace('<mc:Fallback></mc:Fallback>', '<mc:Fallback/>'),
+  ]) {
+    const { file } = altDoc(content);
+    const doc = bo.open(file, A);
+    bo.edit(doc, { op: 'replace', chunk: doc.ids[1].id, text: 'changed' }, A);
+    assert.deepEqual(texts(file), ['host', 'changed', 'tail'], content);
+  }
+  // a picture or shape (no paragraphs) next to a plain box, and a self-closed one, affect nothing
+  const { file } = altDoc(`${alt(shape, shape)}<mc:AlternateContent/>${box(para('plain'))}`);
+  const doc = bo.open(file, A);
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[1].id, text: 'changed' }, A);
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[2].id, text: 'end' }, A);
+  assert.deepEqual(texts(file), ['host', 'changed', 'end']);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('D30: a table inside a twin box is refused too', () => {
+  const table = `<w:tbl><w:tr><w:tc>${para('cell')}${para('cell two')}</w:tc></w:tr></w:tbl>${para('closing')}`;
+  const { file } = altDoc(alt(box(table), box(table)));
+  const doc = bo.open(file, A);
+  assert.deepEqual(texts(file), ['host', 'cell', 'cell two', 'closing', 'cell', 'cell two', 'closing', 'tail']);
+  for (let i = 1; i <= 6; i += 1) allRefused(file, doc, i);
+});
+
+test('D30: nested AlternateContent: a twin anywhere around a paragraph refuses it, its neighbours stay editable', () => {
+  // a twin inside an outer AlternateContent that has one branch: only the inner twin is refused
+  let { file } = altDoc(alt(box(`${para('mid', alt(box(para('in')), box(para('in'))))}${para('free')}`)));
+  let doc = bo.open(file, A);
+  assert.deepEqual(texts(file), ['host', 'mid', 'in', 'in', 'free', 'tail']);
+  allRefused(file, doc, 2);
+  allRefused(file, doc, 3);
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[4].id, text: 'changed' }, A);
+  // one-branch AlternateContents inside an outer twin: everything in the twin is refused
+  const inner = para('mid', alt(box(para('in'))));
+  ({ file } = altDoc(alt(box(inner), box(inner))));
+  doc = bo.open(file, A);
+  for (let i = 1; i <= 4; i += 1) allRefused(file, doc, i);
+  // the outer branches' only paragraphs sit inside inner AlternateContents: the outer one is still a twin
+  ({ file } = altDoc(alt(alt(box(para('a'))), alt(box(para('a'))))));
+  doc = bo.open(file, A);
+  allRefused(file, doc, 1);
+  allRefused(file, doc, 2);
+});
+
+test('D30: stray or unclosed mc tags do not make open refuse a file', () => {
+  for (const content of ['</mc:AlternateContent>', '<mc:Fallback>', '<mc:AlternateContent><mc:Choice>', '<mc:Choice <w:br/>']) {
+    const { file } = altDoc(content);
+    assert.equal(bo.open(file, A).ids.length, 2, content);
+  }
+});

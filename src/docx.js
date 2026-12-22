@@ -17,7 +17,8 @@ const decode = (s) => s.replace(ENTITY, (_, e) => (
 const encode = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // Paragraphs, table cells, text box contents and nested tables, in one pass. `<w:tc(?=[\s>/])` does not match <w:tcPr>, nor <w:tbl...> <w:tblPr>.
-const TAG = /<w:p(?=[\s>/])[^>]*?(\/?)>|<\/w:p>|<w:tc(?=[\s>/])[^>]*>|<\/w:tc>|<w:tbl(?=[\s>/])[^>]*>|<w:txbxContent(?=[\s>/])[^>]*>|<\/w:txbxContent>/g;
+// Also <mc:AlternateContent> and its branches. Their `[^<>]*` never swallows a tag after them.
+const TAG = /<w:p(?=[\s>/])[^>]*?(\/?)>|<\/w:p>|<w:tc(?=[\s>/])[^>]*>|<\/w:tc>|<w:tbl(?=[\s>/])[^>]*>|<w:txbxContent(?=[\s>/])[^>]*>|<\/w:txbxContent>|<mc:AlternateContent(?=[\s>/])[^<>]*>|<\/mc:AlternateContent>|<mc:(?:Choice|Fallback)(?=[\s>/])/g;
 // What one paragraph holds, searched in its own gaps only: a <w:t> opening tag (group 1), a tab, a line break.
 // A self-closed `<w:t />` matches here too and is skipped after the match: a regex that refused it would rescan it from every `<w:t `.
 const OWN = /(<w:t(?:\s[^>]*)?>)|<w:tab(?=[\s/])[^>]*\/>|<w:(?:br|cr)(?=[\s/])[^>]*\/>/g;
@@ -42,6 +43,7 @@ const PPR = /\s*<w:pPr>/y;
  * @property {Seg[]} segs
  * @property {string} text
  * @property {'table cell'|'text box'|null} mustStay deleting it would leave this container without a closing paragraph
+ * @property {boolean} twin inside an AlternateContent with paragraphs in more than one branch: the same words saved twice
  */
 
 /**
@@ -52,13 +54,33 @@ const PPR = /\s*<w:pPr>/y;
 export function paragraphs(xml) {
   /** @type {any[]} */ const spans = [];
   /** @type {any[]} */ const stack = []; // open paragraphs, cells and text boxes; `up` is the nearest paragraph around an entry, cells and boxes skipped
+  // Open AlternateContents, apart from `stack`: a stray or unclosed mc tag is ignored, never a refusal to read.
+  /** @type {{first: number, branches: number, seen: boolean}[]} */ const alts = [];
+  /** @type {number[]} */ const twins = []; // +1 where a twin's paragraphs start, -1 after they end
+  const holdsParagraph = () => {
+    const alt = alts[alts.length - 1];
+    if (alt && !alt.seen) { alt.seen = true; alt.branches += 1; }
+  };
   const tags = xml.slice(0, xml.lastIndexOf('>') + 1); // a `<w:p ` with no `>` after it would otherwise scan to the end each time
   TAG.lastIndex = 0;
   for (let m = TAG.exec(tags); m; m = TAG.exec(tags)) {
     const t = m[0];
     const top = stack[stack.length - 1];
     const up = !top ? null : top.kind === 'p' ? top : top.up;
-    if (t === '</w:p>') {
+    if (t === '</mc:AlternateContent>') {
+      const alt = alts.pop();
+      if (!alt || !alt.branches) continue;
+      holdsParagraph(); // the branch around it holds these paragraphs too
+      if (alt.branches > 1) {
+        twins[alt.first] = (twins[alt.first] ?? 0) + 1;
+        twins[spans.length] = (twins[spans.length] ?? 0) - 1;
+      }
+    } else if (t.startsWith('<mc:AlternateContent')) {
+      if (!t.endsWith('/>')) alts.push({ first: spans.length, branches: 0, seen: false });
+    } else if (t.startsWith('<mc:')) { // Choice or Fallback: a new branch starts
+      const alt = alts[alts.length - 1];
+      if (alt) alt.seen = false;
+    } else if (t === '</w:p>') {
       const s = stack.pop();
       if (!s || s.kind !== 'p') throw new Error('unbalanced </w:p>');
       s.end = m.index + t.length;
@@ -77,13 +99,17 @@ export function paragraphs(xml) {
       if (top && top.kind !== 'p') top.kids.push('tbl');
     } else {
       const s = { kind: 'p', start: m.index, openEnd: m.index + t.length, end: -1, children: [], up, holder: top && top.kind !== 'p' ? top : null };
+      holdsParagraph();
       spans.push(s);
       if (s.holder) s.holder.kids.push(s);
       if (m[1] === '/') { s.end = s.openEnd; if (up) up.children.push(s); } else stack.push(s);
     }
   }
   if (stack.length) throw new Error('unclosed <w:p>, <w:tc> or <w:txbxContent>');
-  for (const p of spans) {
+  let inTwins = 0;
+  for (const [i, p] of spans.entries()) {
+    inTwins += twins[i] ?? 0;
+    p.twin = inTwins > 0;
     p.leaf = p.children.length === 0;
     p.segs = [];
     let pos = 0;
