@@ -82,7 +82,8 @@ export function paragraphs(xml) {
     p.leaf = p.children.length === 0;
     p.segs = [];
     let pos = 0;
-    // The paragraph's own bytes: the gaps between its children. Nothing outside them is read, so the work stays linear.
+    // The paragraph's own bytes: the gaps between its children. Nothing outside them is read, so paragraphs never rescan each other.
+    // Within one gap it is not always linear: many unclosed `<w:tab `, `<w:br ` or `<w:cr ` before one `>` are quadratic (PRD D28).
     const gaps = [];
     let from = p.openEnd;
     if (p.end > p.openEnd) {

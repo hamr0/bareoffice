@@ -61,6 +61,7 @@ Neither one leaves a trail you can trust. You can't tell **which cell or paragra
 | D25 | **The CLI is for the operator only:** `bareoffice mcp --actor <name>`, `bareoffice verify <file>`, `bareoffice history <file>`. Agents use MCP or the library, never the CLI. (hamr, 2026-12-12) |
 | D26 | **Small ledger rules.** (1) A `cite` line stores the quoted text in its `text` part, redactable like any other text. (2) Store folders are created 0700, ledgers 0600. (3) Two transient files are allowed: `<doc>.bareoffice.tmp` during an atomic write (the next `open` removes a leftover), and `<ledger>.lock` in the store (plus `key.lock` while the signing key is first made), held only while it is used and then removed. The rule: writers take the lock; `verify` never writes. `open` (temp-file removal, document read, repair, appends), `edit`, `cite` and key creation run inside the lock. `verify` creates, changes and removes nothing, so it works on a read-only store: it waits for no lock to exist, reads the ledger and the document, then re-checks that no lock appeared and the ledger did not change, and reads again if it did. A caller waits up to 2 s, then refuses with `ledger is busy` (`verify` throws it too, rather than report a false alarm); the error names the lock file, so an operator can delete it if a reused pid jams it. A lock holding our own pid is stale (the lock is synchronous and not reentrant). A lock whose pid is alive on this machine is never taken over, however old; a lock whose pid is dead or is our own, or that has no readable pid and is older than 30 s, is taken over. Known residuals: a pid reused by another process after a crash, two waiters taking over the same stale lock at once, and more than one thread writing in one process (the own-pid rule cannot tell threads apart: one thread per process). Nothing else. (4) `verify` returns `{ok, problems}` plus `redacted: [{line, hash}]` only when something is redacted; Module 1's CLI uses this shape. (hamr, 2026-12-12; lock added 2026-12-20) |
 | D27 | **The quote is signed.** A `cite` line's signed part carries `quote_hash`, so the ledger proves which words were quoted, not only which chunk. Swapping the stored quote fails `verify`, like an edit's text. (hamr, 2026-12-12) |
+| D28 | **An office document handler, not a file vetter.** bareoffice's promise: it never damages a file and never lies in the log. Checking a file for malware or hostile content is the job of whoever hands it over (they can run a scanner such as ClamAV first). What stays ours is the refusals already built: not a zip, broken, encrypted, zip bombs, over 128 MiB, and macro files read but never edited. A rigged file that makes a read slow is not a Module 0 defect: it damages nothing. No more work on the write lock in Module 0. Reviews of Module 0 are judged against this promise. (hamr, 2026-12-22) |
 | D19 | **The history follows a moved or renamed doc.** bareoffice finds the log whose last `file_after` matches the file's hash. (Claude's pick, not objected to; flip if wanted) |
 
 ---
@@ -131,6 +132,7 @@ These limits are deliberate. They also go into `bareoffice.context.md`.
 5. **Not proof against prompt injection.** A doc can hide instructions aimed at the agent. bareoffice labels all doc text as untrusted data in what it returns, and it never acts on that text. What the agent does with it is up to the agent.
 6. **The operator and the agent together can rewrite history before a stamp.** Only an outside witness stops that (Tessera, Module 6).
 7. **Ledgers made before version 0.1 do not carry across a change in how paragraphs are read.** A new reading can give an old paragraph a new hash (for example, a table inside a text box used to count as the outer paragraph's text). The ledger is not re-derived: `verify` reports `root recomputed from the file differs from last logged root_after`, and every edit on that document is refused. Move that document's ledger out of the store (keep it as the record of the old history) and `open` the document again: it starts a new ledger.
+8. **Not a file vetter (D28).** bareoffice never damages a file and never lies in the log, but it does not check a file for malware or hostile content. Whoever hands the file over does that (a scanner such as ClamAV, first). A rigged file can make a read slow; it damages nothing.
 
 ### File-safety basics (built in, not optional)
 
@@ -193,7 +195,7 @@ Speed is measured, not assumed: open, edit and verify times on a 100-page .docx.
 - zip bombs, both an honest and a lying declared size
 - encrypted entries and zip64
 - text boxes (a table inside a text box counts too: its paragraphs are chunks of their own and the outer paragraph's text leaves them out), tabs-only paragraphs, tabs or newlines in new text
-- an unclosed `<w:t>` (`unclosed <w:t>`); each paragraph is read from its own bytes only, so hostile input cannot make `open` quadratic
+- an unclosed `<w:t>` (`unclosed <w:t>`); each paragraph is read from its own bytes only, so paragraphs never rescan each other. That does not make every hostile input fast: many `<w:tab `, `<w:br ` or `<w:cr ` openers before one `>` are still quadratic (a docx under 500 bytes took 2.5 s; D28, Module 1)
 - deleting a section break or the last paragraph in a table cell
 - unknown chunk IDs, and a missing signing key
 
@@ -265,6 +267,8 @@ The library lives in `src/`: 1124 lines, zero runtime dependencies. It has 60 te
 | 4 | **OTS stamps**: one stamp per session, on the log's last-line hash, pending → confirmed | Is stamping truly optional (no `ots` installed = everything else still works), and can a stamp be checked offline? |
 | 5 | **Read-only pptx, odt/ods/odp and PDF** (PDF through `pdftotext` if it's installed) | Do the readers give the same kind of chunks, so `cite` works on every format? |
 | 6 | **Tessera add-on**: send the same last-line hash to a Tessera log | Can we switch it on without changing old logs? |
+
+**Module 1 also takes the slow-file freeze (D28):** one slow file must not freeze the server. Try first a time limit per file (parse in a worker, stop and refuse when it is too slow), before considering any reader rewrite. The time limit is something to test, not proven. Known slow shapes: many unclosed `<w:tab `, `<w:br ` or `<w:cr ` (`OWN` in `src/docx.js`), and an edit touching thousands of runs (`replaceText`).
 
 The order of modules 2 to 6 can change after Module 0's result.
 

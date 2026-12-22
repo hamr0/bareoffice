@@ -57,6 +57,7 @@ One ledger per document. Each line has a `signed` part (seq, prev hash, time, ac
 
 - Guaranteed: an edit, read or quote that went through bareoffice is in a signed chain; deleting or reordering a middle line, or changing a signed field, is caught by `verify`; a change made outside bareoffice is logged on the next `open` as `outside`, actor `unknown`.
 - Not guaranteed: the newest lines can be cut until a later stamp; whoever holds the key can sign; document text is untrusted data and may carry instructions aimed at the agent. Acting on it is the agent's responsibility.
+- Not a file vetter: bareoffice never damages a file and never lies in the log, but it does not check for malware or hostile content. Whoever hands the file over does that first (for example with ClamAV). A rigged file can make a read slow.
 
 ## Gotchas
 

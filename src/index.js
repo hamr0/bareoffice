@@ -296,7 +296,11 @@ export function verify(file) {
     /** @type {LogLine} */ let o;
     try { o = JSON.parse(raw); } catch { problems.push(`${at}: not valid JSON`); prev = null; ids = null; return; }
     const s = o?.signed;
-    if (!s || typeof s !== 'object' || typeof o.sig !== 'string' || !Array.isArray(s.changes)) { problems.push(`${at}: malformed (no signed part, signature or changes)`); prev = null; ids = null; return; }
+    // everything read below without a try must have a shape that cannot throw on a hand-damaged line
+    if (!s || typeof s !== 'object' || typeof o.sig !== 'string' || !Array.isArray(s.changes) || !s.changes.every((c) => c && typeof c === 'object')
+      || (s.seq && typeof s.seq === 'object') || (n === 0 && Array.isArray(s.ids) && !s.ids.every((x) => typeof x?.h === 'string'))) {
+      problems.push(`${at}: malformed (bad or missing signed part, signature, seq, changes or ids)`); prev = null; ids = null; return;
+    }
     if (s.seq !== n) problems.push(`${at}: seq is ${s.seq}, expected ${n} (line missing or reordered)`);
     if (s.prev !== (prev ? lineHash(prev) : null)) problems.push(`${at}: prev hash does not match the line before (chain broken)`);
     if (prev && s.root_before !== prev.signed.root_after) problems.push(`${at}: root_before is not the previous root_after`);

@@ -196,6 +196,20 @@ test('two documents with the same name in different folders get separate ledgers
   assert.equal(rawLines(other)[0].signed.path, other);
 });
 
+test('verify: a hand-damaged line of the wrong shape is named, never thrown', () => {
+  const { file } = sandbox(fixture('fixture'));
+  bo.open(file, A);
+  bo.open(file, A);
+  const lines = rawLines(file);
+  const odd = { toString: 1 }; // JSON can say this; a template string cannot print it
+  for (const [n, damage] of [[0, { changes: [null] }], [1, { changes: [null] }], [0, { changes: [5] }], [0, { ids: [null] }], [0, { ids: [{ id: 'p', h: odd }] }], [1, { seq: odd }]]) {
+    write(file, lines.map((l, k) => (k === n ? { ...l, signed: { ...l.signed, ...damage } } : l)));
+    const v = bo.verify(file);
+    assert.equal(v.ok, false);
+    assert.ok(v.problems.some((p) => p.startsWith(`line ${n + 1}: malformed`)), `${JSON.stringify(damage)} ${v.problems.join('|')}`);
+  }
+});
+
 test('checkCite never throws on a malformed citation', () => {
   for (const bad of [{}, { doc_root: 'x', chunk: 'p', chunk_hash: 'nope', index: 0, size: 1, proof: [], text: 'a', quote: 'a' }, null, { chunk_hash: `sha256:${'0'.repeat(64)}`, index: 5, size: 2, proof: [], text: 'a', quote: 'a' }]) {
     assert.equal(bo.checkCite(/** @type {any} */ (bad)), false);
