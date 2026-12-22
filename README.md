@@ -19,11 +19,11 @@
 
 Agents read and edit documents all day, and today that means a full office suite or a one-off script. Neither one leaves a trail you can trust. bareoffice is a small headless library that reads Word files (.docx) and makes content edits in them. Every change is recorded before → after, per paragraph, in a signed, hash-chained log.
 
-No UI and no formatting tools. The frontier labs already do that well. This is the missing piece underneath: office access for agents that is easy, works with any agent, and can be traced every time.
+No UI and no formatting tools. The frontier labs already do that well. This is the missing piece underneath: easy office access for agents, traced every time. It is a JavaScript library only: your agent, or the code around it, imports it.
 
 ## Quickstart
 
-Needs Node 22 or newer. Install from GitHub:
+Needs Node 22 or newer. TypeScript types are generated when the package is packed, so a git install has none. Install from GitHub:
 
 ```sh
 npm install github:hamr0/bareoffice
@@ -43,9 +43,9 @@ The full contract, for you or your agent, is in [bareoffice.context.md](bareoffi
 
 ## What you get
 
-- **Read.** A doc becomes chunks, one per paragraph. Each chunk has a stable ID that survives inserts and deletes.
+- **Read.** A doc becomes chunks, one per paragraph of the body; headers, footers, footnotes, endnotes and comments are not read. Each chunk has a stable ID that survives inserts and deletes.
 - **Edit.** Replace, insert and delete paragraph text. Edits change the file in place and never rebuild it, so the rest of the file stays byte-identical.
-- **Find and cite.** `find(doc, text)` returns the chunks that hold the text. `cite(doc, chunk, quote)` proves the exact quote sits inside that chunk, and the chunk inside that exact version of the doc (Merkle proof). `checkCite` confirms all of it offline, without trusting the agent.
+- **Find and cite.** `find(doc, text)` returns the chunks that hold the text. `cite(doc, chunk, quote)` proves the exact quote sits inside that chunk, and the chunk inside that exact version of the doc (Merkle proof). `checkCite` checks a citation offline, without the document: the quote is inside the chunk, and the chunk is under the `doc_root` the citation itself names. It cannot tell you that root is real, so compare `doc_root` with one you trust, such as the one on a ledger line.
 - **Verify.** One call replays the log and checks every link, every signature, and that the file on disk matches.
 - **History.** The full before → after timeline of any paragraph: who changed it, and when.
 

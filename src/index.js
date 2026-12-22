@@ -244,7 +244,7 @@ export function cite(doc, chunkId, quote, { actor } = /** @type {any} */ ({})) {
 /**
  * Check a citation on its own, offline, without the document or the ledger: the quote is word for word inside the
  * chunk text, the chunk text hashes to `chunk_hash`, and the proof leads from there to `doc_root`. It proves the quote
- * is in a document whose root is `doc_root`; that this root is the one you trust (a ledger line, a file you hold) is for you to compare.
+ * is in a document whose root is `doc_root`; that this root is the one you trust (the one on a ledger line) is for you to compare.
  * @when You received a citation and must decide whether to trust the quote, without trusting whoever sent it.
  * @fails Never throws. A malformed, altered or incomplete citation returns false.
  * @param {Citation} c the object `cite` returned

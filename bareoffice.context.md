@@ -39,7 +39,7 @@ The full list, with when to use each, signature, how it fails and an example, is
 - `find(doc, text)` -> `[{ chunk, addr, at }]`. Chunks whose text contains `text` (exact, case-sensitive); `at` is the first match's offset in the chunk. Read only: not a ledger line, since `open` already logged the read and `cite` logs what is quoted.
 - `edit(doc, op, { actor })`. `op` is `replace`, `insertAfter`, `insertBefore` (each with `chunk`, `text`) or `delete` (`chunk`). Logged before the file is written.
 - `cite(doc, chunk, quote, { actor })` -> `{ doc_root, chunk, chunk_hash, index, size, proof, text, quote }`. Refuses a quote that is not word for word inside the chunk. The ledger line keeps the quote in its `text` part.
-- `checkCite(citation)` -> boolean. Offline and never throws: the quote is inside `text`, `text` hashes to `chunk_hash`, and `proof` leads to `doc_root`. It proves the quote is in a document whose root is `doc_root`; comparing that root with one you trust (a ledger line, a file you hold) is your job.
+- `checkCite(citation)` -> boolean. Offline and never throws: the quote is inside `text`, `text` hashes to `chunk_hash`, and `proof` leads to `doc_root`. It proves the quote is in a document whose root is `doc_root`; comparing that root with one you trust (the one on a ledger line) is your job.
 - `verify(file)` -> `{ ok, problems, redacted? }`. Replays the ledger: chain, signatures, roots, and that the file on disk matches (a mismatch reads "changed outside bareoffice", which can also mean an interrupted write: the next `open` logs the file as it now stands as an `outside` line by `unknown`, so the interrupted edit does not land). Does not throw on a damaged document; it throws `ledger is busy` if another process holds the write lock for over 2 s. Writes nothing.
 - `history(file, chunkId?)` -> the timeline with before/after texts (null when redacted); a cite event also has `quote`, null unless it matches the signed `quote_hash`.
 
@@ -61,13 +61,14 @@ One ledger per document. Each line has a `signed` part (seq, prev hash, time, ac
 
 ## Gotchas
 
+- Only the body (`word/document.xml`) is read: headers, footers, footnotes, endnotes and comments are not, so `find` never sees them, and an outside change to one logs an `outside` line that lists no changed paragraph.
 - A handle goes stale: after any outside change (or `file changed since open`), call `open` again.
 - `find` and `cite` read the file; a quote must match exactly, including case and spacing.
 - `cite` returns the full chunk text with the proof, so a citation is as private as the paragraph it carries.
 - Macro-enabled files (.docm, VBA parts) are readable, never edited.
 - Files over 128 MiB are refused. So is a document.xml with an unclosed `<w:t>` (`open` throws `unclosed <w:t>`).
-- A ledger made before a change in how paragraphs are read does not carry across it (for example, a table inside a text box used to count as the outer paragraph's text). `verify` then reports a root mismatch and every edit is refused; move that document's ledger out of the store and `open` it again to start a new one.
-- A paragraph that holds a text box is not editable, and that includes a text box holding a table: the paragraph's text is only the text outside the box, and each paragraph inside the box is its own chunk.
+- A ledger made before a change in how paragraphs are read does not carry across it (for example, a table inside a text box used to count as the outer paragraph's text). `verify` then reports a root mismatch and every edit is refused; move that document's ledger out of the store and `open` it again to start a new one. Do not `cite` on such a ledger either: `cite` is not refused and adds a line, and for a paragraph that is now read differently `checkCite` returns false and, if the quote is only part of the paragraph, `verify` adds `cite text holds words that are not the signed quote_hash (swapped quote)`. From this cause, that is not tampering.
+- A paragraph that holds a text box refuses `replace`, `insertAfter` and `delete` (`insertBefore` works), and that includes a text box holding a table: the paragraph's text is only the text outside the box, and each paragraph inside the box is its own chunk.
 - Two processes on one document: each write takes a short lock (`<ledger>.lock`, in the store). A second writer waits up to 2 s, then throws `ledger is busy`; a writer whose handle is behind the other's edit throws `ledger moved on`: open again. `open` takes the same lock for its reads. `verify` takes no lock and writes nothing (it works on a read-only store): it waits until no lock exists, reads, and re-checks, so it never sees a write half done; it too throws `ledger is busy` after 2 s. The error names the lock file: delete it only if no bareoffice process is running. A lock whose process is dead (or is our own) is taken over; one whose process is alive never is, however long it is held.
 
 ## Constraints
