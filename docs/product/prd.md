@@ -273,7 +273,7 @@ The library lives in `src/`: 1636 lines (2026-12-23), zero runtime dependencies.
 
 | # | Module | Riskiest assumption it tests |
 |---|---|---|
-| 0 | **docx + core log** (built; next: one-ledger layout D22, `find` + quote `cite` D23, demo): zip read and in-place write, chunks, stable IDs, Merkle root, JSONL chain, ed25519, `open/edit/cite/verify/history`, `outside` lines | Can we edit XML in place across split runs without breaking the file, and spot an outside edit as one clean change? (§5) |
+| 0 | **docx + core log** (built): zip read and in-place write, chunks, stable IDs, Merkle root, JSONL chain, ed25519, `open/edit/cite/verify/history`, `outside` lines | Can we edit XML in place across split runs without breaking the file, and spot an outside edit as one clean change? (§5) |
 | 1 | **MCP server + operator CLI** (D25), plus `context.md` and `primitives.json` (D24); MCP is the only writer | Can any agent (Claude Code, Codex, others) use it with nothing beyond the MCP config? |
 | 2 | **xlsx**: per-cell chunks, row and column IDs, shared strings, dates and number formats | Does setting a cell keep the formulas and styles around it intact? |
 | 3 | **CSV, including big files**: stream, sample, row hashes, cell-level changes | Can we open, edit and verify a 1 GB CSV with memory that stays flat? |
