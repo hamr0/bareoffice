@@ -64,6 +64,7 @@ Neither one leaves a trail you can trust. You can't tell **which cell or paragra
 | D28 | **An office document handler, not a file vetter.** bareoffice's promise: it never damages a file and never lies in the log. Checking a file for malware or hostile content is the job of whoever hands it over (they can run a scanner such as ClamAV first). What stays ours is the refusals already built: not a zip, broken, encrypted, zip bombs, over 128 MiB, and macro files read but never edited. A rigged file that makes a read slow is not a Module 0 defect: it damages nothing. No more work on the write lock in Module 0. Reviews of Module 0 are judged against this promise. (hamr, 2026-12-22) |
 | D29 | **Insert lines sign the anchor chunk.** An `insertAfter` or `insertBefore` line's signed part carries `anchor`, the chunk the caller pointed at, and `history` returns it. Why: the log should hold what was asked, not only the result. Cheap now, because nothing is released. (hamr, 2026-12-22) |
 | D30 | **A text box saved twice is read but not edited.** Word can store one text box twice inside `mc:AlternateContent`. Every edit on either copy is refused; find, cite and history work on both. Why: changing one copy makes apps show different words. Editing both together may come later if agents need it. The same inside one paragraph: if any of a paragraph's own text sits in an `mc:AlternateContent` within it, `replace` is refused, because the new words would be split between the copies; delete (both copies go), inserts around it, find and cite work, and a picture, shape or font choice saved twice blocks nothing. (hamr, 2026-12-23) |
+| D31 | **Every edit is refused unless the resulting XML nests correctly.** Before the ledger line and the file write, the tags of the new `word/document.xml` must pair up and nest; if they do not, the file and the ledger stay as they were. This checks nesting only, not that the XML is valid. A document that was already unbalanced can be read and cited as before, but not edited. Why: text hashes cannot see broken structure (an insert once wrote a file that no app could open, and the ledger and `verify` said ok). (hamr, 2026-12-23) |
 | D19 | **The history follows a moved or renamed doc.** bareoffice finds the log whose last `file_after` matches the file's hash. (Claude's pick, not objected to; flip if wanted) |
 
 ---
@@ -201,6 +202,7 @@ Speed is measured, not assumed: open, edit and verify times on a 100-page .docx.
 - deleting a section break or the last paragraph in a table cell or a text box
 - any edit on a paragraph in a text box that Word saved twice (D30)
 - `replace` on a paragraph that has text saved twice inside it (D30)
+- any edit whose resulting `word/document.xml` would not have properly nested tags (D31)
 - unknown chunk IDs, and a missing signing key
 
 **Bugs the new tests found, now fixed:**

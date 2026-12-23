@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as bo from '../src/index.js';
-import { paragraphs } from '../src/docx.js';
-import { A, sha, sandbox, fixture, refused, docXml, logPath, rawLines, filesUnder, miniDocx } from './helpers.js';
+import { paragraphs, replaceText } from '../src/docx.js';
+import { A, sha, sandbox, fixture, refused, docXml, logPath, rawLines, filesUnder, miniDocx, bodyXml } from './helpers.js';
 
 test('actor: required, a non-empty string, and never "unknown" (that name is reserved for outside lines)', () => {
   const { file } = sandbox(fixture('fixture'));
@@ -421,8 +421,6 @@ test('D30: replace still works where the AlternateContent carries none of the pa
     'font choice in pPr': `<w:pPr><w:rPr>${font}</w:rPr></w:pPr><w:r><w:t>old</w:t></w:r>`,
     'between two text runs': `<w:r><w:t>o</w:t></w:r>${alt('<w:drawing/>', '<w:pict/>')}<w:r><w:t>ld</w:t></w:r>`,
     'self-closed': '<mc:AlternateContent/><w:r><w:t>old</w:t></w:r>',
-    'stray close': '</mc:AlternateContent><w:r><w:t>old</w:t></w:r>',
-    'unclosed open': '<mc:AlternateContent><mc:Choice><w:r><w:t>old</w:t></w:r>',
   };
   for (const [label, content] of Object.entries(cases)) {
     const { file } = sandbox(miniDocx(`<w:p>${content}</w:p>${para('tail')}`));
@@ -434,9 +432,20 @@ test('D30: replace still works where the AlternateContent carries none of the pa
   }
 });
 
-test('D30: an mc close tag from another paragraph does not mark or break its neighbours', () => {
-  const { file } = sandbox(miniDocx(`<w:p><mc:AlternateContent><w:r><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t></w:r></mc:AlternateContent></w:p>`));
-  const doc = bo.open(file, A);
-  bo.edit(doc, { op: 'replace', chunk: doc.ids[1].id, text: 'c' }, A);
-  assert.deepEqual(texts(file), ['a', 'c']);
+// Unbalanced XML: the reader ignores the stray tag and marks nothing, but no edit of the file is written (D31).
+test('D30: a stray or unclosed mc tag does not mark or break its paragraph or a neighbour', () => {
+  const cases = {
+    'stray close': `<w:p></mc:AlternateContent><w:r><w:t>old</w:t></w:r></w:p>${para('tail')}`,
+    'unclosed open': `<w:p><mc:AlternateContent><mc:Choice><w:r><w:t>old</w:t></w:r></w:p>${para('tail')}`,
+    'closed in another paragraph': '<w:p><mc:AlternateContent><w:r><w:t>old</w:t></w:r></w:p><w:p><w:r><w:t>tail</w:t></w:r></mc:AlternateContent></w:p>',
+  };
+  for (const [label, body] of Object.entries(cases)) {
+    const xml = bodyXml(body);
+    const ps = paragraphs(xml);
+    assert.deepEqual(ps.map((p) => [p.text, p.twin, p.twinText]), [['old', false, false], ['tail', false, false]], label);
+    assert.deepEqual(paragraphs(replaceText(xml, ps[1], 'c')).map((p) => p.text), ['old', 'c'], label);
+    const { file } = sandbox(miniDocx(body));
+    const doc = bo.open(file, A);
+    refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[1].id, text: 'c' }, A), /already has unbalanced tags/);
+  }
 });

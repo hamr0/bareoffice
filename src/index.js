@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { sha, rootOf, proveChunk, checkProof } from './merkle.js';
 import { guardPath } from './guard.js';
 import { entryData, replaceEntry } from './zip.js';
-import { DOC_XML, loadDocx, paragraphs, replaceText, insertAfter, insertBefore, deleteParagraph } from './docx.js';
+import { DOC_XML, loadDocx, paragraphs, nests, replaceText, insertAfter, insertBefore, deleteParagraph } from './docx.js';
 import { newId, diff, applyChanges, replay } from './chunks.js';
 import {
   writeAtomic, tempName, publicKey, signingKey, ledgerPath, readLedger, repairTornTail, appendLine, withLock, readSettled,
@@ -119,7 +119,7 @@ function assertFresh(/** @type {Doc} */ doc) {
  * Edit one chunk in place. Write order is intent first: the signed ledger line, then the file (atomic). The line is
  * the intent; if the file never follows, the next open() logs the difference as `outside`.
  * @when You must change the document: replace, insertAfter, insertBefore or delete one chunk, found by its ID. Only the touched paragraph's XML changes.
- * @fails Throws on a bad actor, a macro-enabled file, an unknown chunk, an unknown op, an edit that changes nothing, a replace on a paragraph that holds a text box (a text box with a table counts: the paragraph's text excludes the box, and the paragraphs inside it are chunks of their own), a delete of such a paragraph (refused with 'edit would not apply cleanly: refused'; insertBefore and insertAfter are allowed, and insertAfter lands after the box), any op (replace, insertAfter, insertBefore, delete) on a paragraph in a text box that Word saved twice (an AlternateContent with paragraphs in more than one branch: change it in Word), a replace on a paragraph that has some of its own text inside an AlternateContent within it (Word saved those words twice, or may have: change it in Word; delete, insertBefore and insertAfter are allowed), a delete of a paragraph that holds a section break, a delete that would leave a table cell or a text box without a closing paragraph, or a file changed since open (open it again). If another process holds the document's write lock for over 2 seconds it throws 'ledger is busy' (try again); if another process edited first it throws 'ledger moved on since this document was opened' (open again). If the file cannot be written after the ledger line, it throws and asks you to open again. A refusal changes neither the file nor the ledger.
+ * @fails Throws on a bad actor, a macro-enabled file, an unknown chunk, an unknown op, an edit that changes nothing, a replace on a paragraph that holds a text box (a text box with a table counts: the paragraph's text excludes the box, and the paragraphs inside it are chunks of their own), a delete of such a paragraph (refused with 'edit would not apply cleanly: refused'; insertBefore and insertAfter are allowed, and insertAfter lands after the box), any op (replace, insertAfter, insertBefore, delete) on a paragraph in a text box that Word saved twice (an AlternateContent with paragraphs in more than one branch: change it in Word), a replace on a paragraph that has some of its own text inside an AlternateContent within it (Word saved those words twice, or may have: change it in Word; delete, insertBefore and insertAfter are allowed), a delete of a paragraph that holds a section break, a delete that would leave a table cell or a text box without a closing paragraph, any edit whose resulting word/document.xml would not have properly nested tags (tags that were already unbalanced before the edit refuse every edit of them: 'word/document.xml already has unbalanced tags'; this checks nesting only, not XML validity), an insert beside a paragraph whose properties hold markup with no end ('broken markup'), or a file changed since open (open it again). If another process holds the document's write lock for over 2 seconds it throws 'ledger is busy' (try again); if another process edited first it throws 'ledger moved on since this document was opened' (open again). If the file cannot be written after the ledger line, it throws and asks you to open again. A refusal changes neither the file nor the ledger.
  * @param {Doc} doc
  * @param {Op} op
  * @param {{actor: string}} opts
@@ -169,6 +169,10 @@ export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
     } else throw new Error(`unknown op: ${/** @type {any} */ (op).op}`);
     if (next === xml) throw new Error('edit changes nothing');
     const ids = applyChanges(doc.ids, [change]);
+    // Text hashes cannot see broken structure, so the tags must still nest (D31).
+    if (!nests(next)) {
+      throw new Error(nests(xml) ? 'edit would break the XML nesting of word/document.xml: refused' : 'word/document.xml already has unbalanced tags: edit refused');
+    }
     // Safety net: the edited file must parse to exactly the chunk list we are about to log.
     const after = paragraphs(next).map((p) => sha(p.text));
     if (after.length !== ids.length || after.some((h, k) => h !== ids[k].h)) throw new Error('edit would not apply cleanly: refused');

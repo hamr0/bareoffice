@@ -1,8 +1,11 @@
 // The XML layer: numeric entities survive an edit nearby, and the table-cell delete guard reads structure, not a window of text.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { paragraphs, replaceText, deleteParagraph } from '../src/docx.js';
-import { bodyXml } from './helpers.js';
+import * as docx from '../src/docx.js';
+import * as bo from '../src/index.js';
+import { A, bodyXml, docXml, miniDocx, sandbox } from './helpers.js';
+
+const { paragraphs, replaceText, deleteParagraph, insertAfter } = docx;
 
 const run = (t) => `<w:r><w:t>${t}</w:t></w:r>`;
 const ps = (inner) => { const xml = bodyXml(inner); return { xml, paras: paragraphs(xml) }; };
@@ -113,4 +116,75 @@ test('text box guard: a box must keep a paragraph at its end, by the same rule a
   // a paragraph after the box, and a self-closed box, are not affected
   assert.doesNotThrow(del(box(p('only')) + p('after'), 'after'));
   assert.doesNotThrow(del(`<w:p><w:r><w:txbxContent/></w:r></w:p>${p('next')}`, 'next'));
+});
+
+const BY = 'w:author="someone" w:date="2026-01-01T00:00:00Z"';
+const LOOK = '<w:pStyle w:val="Quote"/><w:jc w:val="center"/>';
+const MARKS = ['ins', 'del', 'moveFrom', 'moveTo'].map((n, k) => `<w:${n} w:id="${k + 1}" ${BY}/>`);
+// [name, the reference paragraph's <w:pPr> content, what the new paragraph's <w:pPr> must hold]
+const COPIES = [
+  ['a tracked paragraph format change (pPrChange)', `${LOOK}<w:pPrChange w:id="1" ${BY}><w:pPr><w:jc w:val="left"/></w:pPr></w:pPrChange>`, LOOK],
+  ['a section break with a tracked change (sectPrChange)', `${LOOK}<w:sectPr><w:pgSz w:w="1"/><w:sectPrChange w:id="1" ${BY}><w:sectPr><w:pgSz w:w="2"/></w:sectPr></w:sectPrChange></w:sectPr>`, LOOK],
+  ['a self-closed section break', `${LOOK}<w:sectPr/>`, LOOK],
+  ['a self-closed section break with an attribute', `${LOOK}<w:sectPr w:rsidR="00A1"/>`, LOOK],
+  ['a tracked run format change on the paragraph mark (rPrChange)', `${LOOK}<w:rPr><w:b/><w:rPrChange w:id="1" ${BY}><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr>`, `${LOOK}<w:rPr><w:b/></w:rPr>`],
+  ['inserted, deleted and moved paragraph marks', `${LOOK}<w:rPr>${MARKS.join('')}<w:b/></w:rPr>`, `${LOOK}<w:rPr><w:b/></w:rPr>`],
+  ['tracked numbering', `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/><w:numberingChange w:id="1" ${BY}/><w:ins w:id="2" ${BY}/></w:numPr>`, '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>'],
+];
+for (const [name, has, copied] of COPIES) {
+  test(`insert next to ${name}: the look is copied, no revision record or section break is`, () => {
+    const ref = `<w:p><w:pPr>${has}</w:pPr>${run('ref')}</w:p>`;
+    const added = `<w:p><w:pPr>${copied}</w:pPr><w:r><w:t xml:space="preserve">New</w:t></w:r></w:p>`;
+    const tail = `<w:p>${run('tail')}</w:p>`;
+    for (const [op, body] of [['insertAfter', ref + added + tail], ['insertBefore', added + ref + tail]]) {
+      const { file } = sandbox(miniDocx(ref + tail));
+      const doc = bo.open(file, A);
+      bo.edit(doc, { op, chunk: doc.ids[0].id, text: 'New' }, A);
+      assert.equal(docXml(file), bodyXml(body), op); // exact: nested right, and the reference paragraph byte for byte
+      assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+    }
+  });
+}
+
+test('insert next to a paragraph whose <w:pPr> never closes copies no properties, and none of its body', () => {
+  for (const broken of [
+    `<w:p><w:pPr><w:jc w:val="center"/>${run('secret')}</w:p>`,
+    `<w:p><w:pPr><w:pPrChange w:id="1" ${BY}><w:pPr></w:pPr></w:pPrChange>${run('secret')}</w:p>`,
+  ]) {
+    const xml = bodyXml(broken);
+    const out = insertAfter(xml, paragraphs(xml)[0], 'New');
+    assert.equal(out, bodyXml(`${broken}<w:p><w:r><w:t xml:space="preserve">New</w:t></w:r></w:p>`));
+  }
+});
+
+// The safety net: nesting only, not XML validation.
+const WELL_NESTED = [
+  ['a comment holding tags', '<a><!-- </b> <c> --></a>'],
+  ['CDATA holding tags', '<a><![CDATA[</b> <c> ]] ]]></a>'],
+  ['a processing instruction', '<?xml version="1.0" encoding="UTF-8"?><?pi </b> > ?><a/>'],
+  ['a doctype with an internal subset', '<!DOCTYPE a [ <!ENTITY e "]> </x>"> <!-- ]> <x> --> <?p ]> ?> <!ELEMENT a (#PCDATA)> ]><a></a>'],
+  ['a doctype without one', '<!DOCTYPE a SYSTEM "x>y.dtd"><a></a>'],
+  ['self-closed tags', '<a><b/><c x="1" /></a>'],
+  ['> and < inside quoted attribute values', `<a x="1>2" y='</a>' z="'"><b q='"/>'></b></a>`],
+  ['any namespace prefix', '<w:a><mc:b><w14:c-d.e></w14:c-d.e></mc:b ></w:a\n>'],
+  ['text with > in it', '<a>1 > 0</a>'],
+];
+const BADLY_NESTED = [
+  ['mismatched close tags', '<a><b></a></b>'],
+  ['another prefix on the close tag', '<w:a></a>'],
+  ['an unclosed tag', '<a><b></b>'],
+  ['an extra close tag', '<a></a></a>'],
+  ['a tag with no end', '<a></a'],
+  ['an attribute value with no end', '<a x="></a>'],
+  ['a comment with no end', '<a></a><!-- x'],
+  ['CDATA with no end', '<a><![CDATA[</a>'],
+  ['a processing instruction with no end', '<a></a><?pi'],
+  ['a doctype with no end', '<!DOCTYPE a ['],
+  ['a bare <', '<a> 1 < 2 </a>'],
+];
+test('nests: accepts every construct that may hold angle brackets', () => {
+  for (const [name, xml] of WELL_NESTED) assert.equal(docx.nests(xml), true, name);
+});
+test('nests: refuses mismatched, unclosed, extra and broken tags', () => {
+  for (const [name, xml] of BADLY_NESTED) assert.equal(docx.nests(xml), false, name);
 });

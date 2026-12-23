@@ -23,6 +23,60 @@ const TAG = /<w:p(?=[\s>/])[^>]*?(\/?)>|<\/w:p>|<w:tc(?=[\s>/])[^>]*>|<\/w:tc>|<
 // A self-closed `<w:t />` matches here too and is skipped after the match: a regex that refused it would rescan it from every `<w:t `.
 const OWN = /(<w:t(?:\s[^>]*)?>)|<w:tab(?=[\s/])[^>]*\/>|<w:(?:br|cr)(?=[\s/])[^>]*\/>/g;
 const PPR = /\s*<w:pPr>/y;
+// One element tag: the name, then anything up to the `>`; a `>` inside a quoted value does not end it.
+// The lookahead keeps the name from being split, so a tag with no end fails in linear time.
+const ELEMENT = /<(\/?)([^\s<>\/!?"'=]+)(?=[\s\/>])[^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*>/y;
+// A doctype: quoted strings and an [internal subset], which has quoted strings, comments and instructions of its own. Each part has one way to match.
+const DOCTYPE = /<!DOCTYPE[^[>"']*(?:(?:"[^"]*"|'[^']*'|\[[^\]"'<]*(?:(?:"[^"]*"|'[^']*'|<!--[^-]*(?:-(?!->)[^-]*)*-->|<\?[^?]*(?:\?(?!>)[^?]*)*\?>|<(?!!--|\?))[^\]"'<]*)*\])[^[>"']*)*>/y;
+// What an inserted paragraph must not copy from its neighbour: a section break, and tracked-change records.
+const UNCOPIED = new Set(['w:sectPr', 'w:pPrChange', 'w:rPrChange', 'w:ins', 'w:del', 'w:moveFrom', 'w:moveTo', 'w:numberingChange']);
+
+/**
+ * Every element tag of `xml` from offset `from` on. Comments, CDATA, processing instructions and a doctype are skipped.
+ * Throws on markup that has no end.
+ * @param {string} xml
+ * @param {number} [from]
+ */
+function* tags(xml, from = 0) {
+  const broken = () => new Error('broken markup in word/document.xml');
+  let i = xml.indexOf('<', from);
+  while (i >= 0) {
+    if (xml.startsWith('<!DOCTYPE', i)) {
+      DOCTYPE.lastIndex = i;
+      if (!DOCTYPE.test(xml)) throw broken();
+      i = DOCTYPE.lastIndex;
+    } else if (xml[i + 1] === '!' || xml[i + 1] === '?') {
+      const [open, close] = xml[i + 1] === '?' ? ['<?', '?>'] : xml[i + 2] === '-' ? ['<!--', '-->'] : ['<![CDATA[', ']]>'];
+      const at = xml.startsWith(open, i) ? xml.indexOf(close, i + open.length) : -1;
+      if (at < 0) throw broken();
+      i = at + close.length;
+    } else {
+      ELEMENT.lastIndex = i;
+      const m = ELEMENT.exec(xml);
+      if (!m) throw broken();
+      const start = i;
+      i = ELEMENT.lastIndex;
+      yield { name: m[2], close: m[1] === '/', empty: m[0].endsWith('/>'), start, end: i };
+    }
+    i = xml.indexOf('<', i);
+  }
+}
+
+/**
+ * Do the tags of `xml` pair up and nest properly? Nesting only: this is not an XML validator.
+ * @param {string} xml
+ */
+export function nests(xml) {
+  /** @type {string[]} */ const open = [];
+  try {
+    for (const t of tags(xml)) {
+      if (t.close) { if (open.pop() !== t.name) return false; } else if (!t.empty) open.push(t.name);
+    }
+  } catch {
+    return false;
+  }
+  return open.length === 0;
+}
 
 /**
  * @typedef {object} Seg
@@ -257,12 +311,37 @@ export function replaceText(xml, p, next) {
   return out;
 }
 
-/** A new paragraph that copies `ref`'s paragraph properties (minus any section break), holding `text`. */
+/**
+ * The look of a paragraph: its own leading <w:pPr>, ended by depth (a tracked format change nests another one inside),
+ * without what UNCOPIED names. '' if it has none, or if it never closes.
+ * @param {string} body the paragraph after its opening tag
+ */
+function lookOf(body) {
+  PPR.lastIndex = 0;
+  if (!PPR.test(body)) return '';
+  const start = PPR.lastIndex - '<w:pPr>'.length;
+  let out = '';
+  let from = start; // what is kept next starts here
+  let depth = 0;
+  let drop = 0; // depth of the element being left out; 0 outside one
+  for (const t of tags(body, start)) {
+    if (!t.close && !drop && UNCOPIED.has(t.name)) {
+      out += body.slice(from, t.start);
+      if (t.empty) from = t.end; else drop = depth + 1;
+    }
+    if (t.close) {
+      if (depth === drop) { drop = 0; from = t.end; }
+      depth -= 1;
+    } else if (!t.empty) depth += 1;
+    if (depth === 0) return t.name === 'w:pPr' && !drop ? out + body.slice(from, t.end) : '';
+  }
+  return '';
+}
+
+/** A new paragraph holding `text`, with the look of `ref` (lookOf). */
 function newParagraph(xml, ref, text) {
   checkText(text);
-  const pPr = /^\s*(<w:pPr>[\s\S]*?<\/w:pPr>)/.exec(xml.slice(ref.openEnd, ref.end));
-  const props = pPr ? pPr[1].replace(/<w:sectPr[\s\S]*?<\/w:sectPr>/, '') : '';
-  return `<w:p>${props}<w:r><w:t xml:space="preserve">${encode(text)}</w:t></w:r></w:p>`;
+  return `<w:p>${lookOf(xml.slice(ref.openEnd, ref.end))}<w:r><w:t xml:space="preserve">${encode(text)}</w:t></w:r></w:p>`;
 }
 
 /** @param {string} xml @param {Para} p @param {string} text */

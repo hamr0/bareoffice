@@ -6,10 +6,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as bo from '../src/index.js';
 import { readZip, replaceEntry } from '../src/zip.js';
-import { paragraphs, replaceText, loadDocx } from '../src/docx.js';
+import * as docx from '../src/docx.js';
 import {
   A, sha, sandbox, docXml, logPath, logLines, fixture, refused, idOf, makeZip, bodyXml, miniDocx, good, patchCentral,
 } from './helpers.js';
+const { paragraphs, replaceText, loadDocx, insertAfter } = docx;
+const nests = (xml) => docx.nests(xml); // looked up per call, so one missing export fails only its own tests
 const tinyDocx = (extra = {}) => miniDocx('<w:p><w:r><w:t>hello</w:t></w:r></w:p>', extra);
 
 // ---------------------------------------------------------------- 4a. stale file
@@ -326,3 +328,67 @@ test('refuse: delete of the only paragraph in a text box, file and ledger unchan
   refused(file, () => bo.edit(doc, { op: 'delete', chunk: idOf(doc, file, 'second in the box') }, A), /last paragraph in a text box: delete refused/);
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
+
+// ---------------------------------------------------------------- 8. the nesting safety net (D31)
+test('refuse: an edit whose result is not well nested, though its paragraphs still match, changes nothing', () => {
+  // the reader counts the tags inside these comments, so deleting the first paragraph cuts through them
+  const { file } = sandbox(miniDocx('<w:p><!-- </w:p> --><w:r><w:t>a</w:t></w:r><!-- <w:p> --></w:p>'));
+  const doc = bo.open(file, A);
+  refused(file, () => bo.edit(doc, { op: 'delete', chunk: doc.ids[0].id }, A), /edit would break the XML nesting of word\/document\.xml/);
+});
+
+test('refuse: every edit of a document.xml that is already unbalanced, file and ledger unchanged', () => {
+  const { file } = sandbox(miniDocx('<w:p><w:r><w:t>a</w:t></w:p><w:p><w:r><w:t>b</w:t></w:r></w:p>'));
+  const doc = bo.open(file, A);
+  const id = doc.ids[1].id;
+  for (const op of [{ op: 'replace', text: 'x' }, { op: 'insertAfter', text: 'x' }, { op: 'insertBefore', text: 'x' }, { op: 'delete' }]) {
+    refused(file, () => bo.edit(doc, { ...op, chunk: id }, A), /word\/document\.xml already has unbalanced tags: edit refused/);
+  }
+  // reading it is as before
+  assert.equal(bo.find(doc, 'b').length, 1);
+  bo.cite(doc, id, 'b', A);
+  assert.equal(bo.history(file).length, 2);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('an edit is accepted beside comments, CDATA, instructions and > in attribute values', () => {
+  const odd = '<!-- </x> --><?pi <y> ?><![CDATA[</z>]]><w14:a w14:b="1>2"/>';
+  const { file } = sandbox(miniDocx(`${odd}<w:p><w:r><w:t>a</w:t></w:r></w:p>`));
+  const doc = bo.open(file, A);
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[0].id, text: 'b' }, A);
+  assert.ok(docXml(file).includes(odd));
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+const HOSTILE_MARKUP = {
+  'comments with no end': rep('<!--', N),
+  'CDATA with no end': rep('<![CDATA[', N),
+  'instructions with no end': rep('<?', N),
+  'a long tag name with no end': '<' + rep('a', 50 * N),
+  'many attributes and no end': '<a ' + rep('x="1" ', N),
+  'many tags with an attribute value with no end': rep('<a x="', N),
+  'a doctype with many comments and no end': '<!DOCTYPE a [' + rep('<!---->', N) + rep('"', N | 1),
+  'deeply nested tags': rep('<a>', 5 * N) + rep('</a>', 5 * N),
+};
+for (const [name, xml] of Object.entries(HOSTILE_MARKUP)) {
+  test(`refuse: hostile markup, ${name}, is checked in linear time`, () => {
+    const ms = cpuMs(() => nests(xml));
+    assert.ok(ms < BUDGET_MS, `took ${ms.toFixed(0)} ms CPU`);
+  });
+}
+
+const HOSTILE_PPR = {
+  'deeply nested pPr that never closes': rep('<w:pPr>', 5 * N),
+  'deeply nested pPr': rep('<w:pPr>', 5 * N) + rep('</w:pPr>', 5 * N),
+  'many unclosed section breaks': '<w:pPr>' + rep('<w:sectPr>', 5 * N) + '</w:pPr>',
+  'many tracked changes': '<w:pPr>' + rep('<w:pPrChange><w:pPr></w:pPr></w:pPrChange>', N) + '</w:pPr>',
+  'a comment with no end': '<w:pPr><!--' + rep('<!--', N),
+};
+for (const [name, inner] of Object.entries(HOSTILE_PPR)) {
+  test(`refuse: hostile reference paragraph, ${name}, is copied or refused in linear time`, () => {
+    const xml = bodyXml(`<w:p>${inner}<w:r><w:t>a</w:t></w:r></w:p>`);
+    const p = paragraphs(xml)[0];
+    const ms = cpuMs(() => { try { insertAfter(xml, p, 'x'); } catch (e) { assert.match(e.message, /broken markup/); } });
+    assert.ok(ms < BUDGET_MS, `took ${ms.toFixed(0)} ms CPU`);
+  });
+}
