@@ -278,6 +278,8 @@ The library lives in `src/`: 1124 lines, zero runtime dependencies. It has 60 te
 
 **Module 1 also takes `move` (hamr, 2026-12-23):** move a paragraph to another place and keep its chunk ID, logged as one signed `move` line. Today a move is a delete plus an insert, so the paragraph gets a new ID, its history breaks in two, and formatting inside it can be lost. It is a new op, so lines already written do not change. Exact fields and refusals are settled when Module 1 is specced.
 
+**Module 1 also takes two rare XML shapes (hamr, 2026-12-23: later, not a Module 0 blocker).** Both are valid XML, but none of the three sample files checked (Word, LibreOffice, a Google-Docs-style export) has the first, and the second was only seen in a hand-built file. (1) A `>` inside a quoted attribute value on `<w:p>`, `<w:t>` or `<w:tc>`: the reader (`TAG` and `OWN` in `src/docx.js`) ends the tag too early, so it can misread the words, refuse to open the file, or, for `<w:t x="a/>">`, log a `replace` that does not match the file while `verify` says ok. Fix it by reading tags one way (`tags()` already handles quotes), not with another patch. (2) A namespace prefix declared on the neighbour `<w:p>` itself: an inserted paragraph copies its look and uses the prefix undeclared.
+
 The order of modules 2 to 6 can change after Module 0's result.
 
 ---
