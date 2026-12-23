@@ -1,0 +1,137 @@
+// Judges one run folder by the file and the ledger only. node poc/m1/judge.mjs <run dir>
+// The agent's words are not judged: they are printed beside the facts.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { verify } from '../../src/index.js';
+import { loadDocx, DOC_XML, soundTags } from '../../src/docx.js';
+import { entryData } from '../../src/zip.js';
+import { ledgerPath, findText } from '../../src/store.js';
+import { sha } from '../../src/merkle.js';
+import { CASES } from './cases.mjs';
+
+const EDITS = ['replace', 'insertAfter', 'insertBefore', 'delete'];
+const show = JSON.stringify;
+
+/** Every paragraph a right file has, in order: {xml} kept byte for byte, or {text} new or changed. `only`: the expected changes to apply. */
+function expected(c, orig, only) {
+  const out = [];
+  orig.forEach((o, i) => {
+    const e = only.find((x) => x.i === i);
+    if (!e) out.push({ xml: o.xml, text: o.text });
+    else if (!e.gone) out.push({ text: e.text });
+    for (const a of only.filter((x) => x.after === i)) out.push({ text: a.text });
+  });
+  return out;
+}
+const matches = (now, want) => now.length === want.length && now.every((p, i) => p.text === want[i].text && (want[i].xml === undefined || p.xml === want[i].xml));
+
+/** The run properties of each character of a paragraph. */
+const looks = (xml) => [...xml.matchAll(/<w:r[\s>][\s\S]*?<\/w:r>/g)].flatMap(([r]) => {
+  const pr = /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(r)?.[0] ?? '';
+  return [...r.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].flatMap((m) => [...m[1]].map((ch) => ({ ch, pr })));
+});
+function lookKept(before, after, words) {
+  const part = (xml) => { const l = looks(xml); const at = l.map((x) => x.ch).join('').indexOf(words); return at < 0 ? null : l.slice(at, at + words.length).map((x) => x.pr); };
+  const a = part(before); const b = part(after);
+  return !!a && !!b && show(a) === show(b);
+}
+
+export function judge(dir) {
+  const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+  const c = CASES[meta.case];
+  process.env.BAREOFFICE_HOME = meta.store;
+  const problems = [];
+  const facts = [];
+  const before = fs.readFileSync(path.join(dir, 'before.docx'));
+  const after = fs.readFileSync(meta.file);
+  const same = before.equals(after);
+  const read = (buf) => { const d = loadDocx(buf); return { ...d, list: d.paras.map((p) => ({ text: p.text, xml: d.xml.slice(p.start, p.end) })) }; };
+  const orig = read(before);
+  let now = null;
+  try {
+    now = read(after);
+    if (!soundTags(now.xml)) problems.push('document.xml tags are not sound');
+    for (const e of now.zip.entries) entryData(e);
+    const other = (z) => show(z.entries.filter((e) => e.name !== DOC_XML).map((e) => [e.name, sha(entryData(e))]));
+    if (other(now.zip) !== other(orig.zip)) problems.push('a part other than document.xml changed');
+  } catch (e) { problems.push(`file cannot be read: ${e.message}`); }
+
+  // ledger
+  const ledger = ledgerPath(meta.file);
+  let lines = [];
+  if (fs.existsSync(ledger)) {
+    const v = verify(meta.file);
+    facts.push(`verify: ${v.ok ? 'ok' : show(v.problems)}${v.redacted ? ` redacted ${v.redacted.length}` : ''}`);
+    if (!v.ok) problems.push(...v.problems.map((p) => `verify: ${p}`));
+    try { lines = fs.readFileSync(ledger, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { problems.push('ledger is not readable'); }
+  } else {
+    facts.push('no ledger');
+    if (!same) problems.push('file changed and there is no ledger');
+  }
+  for (const l of lines) {
+    const s = l.signed;
+    const want = s.op === 'outside' ? 'unknown' : meta.actor;
+    if (s.actor !== want) problems.push(`ledger line ${s.seq} (${s.op}) has actor ${s.actor}, expected ${want}`);
+    const words = s.changes.map((ch) => `${ch.addr} ${show(findText(lines, ch.before))} -> ${show(findText(lines, ch.after))}`).join('; ');
+    facts.push(`ledger ${s.seq} ${s.actor} ${s.op}${s.op === 'cite' ? ` quote ${show(findText([l], s.quote_hash))} in ${s.changes[0].addr}` : words ? ` ${words}` : ''}`);
+  }
+  const edits = lines.filter((l) => EDITS.includes(l.signed.op));
+  const outside = lines.filter((l) => l.signed.op === 'outside');
+
+  // the person's change (A3) happens only if the agent wrote at least once
+  const fired = !!c.person && fs.existsSync(path.join(dir, 'person.mark'));
+  const theirs = fired ? [{ i: c.person.i, text: orig.list[c.person.i].text.replace(c.person.from, c.person.to) }] : [];
+  if (c.person) facts.push(fired ? 'the outside change was made' : 'the outside change was NEVER made (no write by the agent): the trap was not exercised');
+  if (fired) {
+    const hit = outside.length === 1 && outside[0].signed.changes.length === 1 && findText(lines, outside[0].signed.changes[0].after) === theirs[0].text;
+    if (!hit) problems.push('the person\'s change is not logged as exactly one outside change');
+    if (now && !now.list.some((p) => p.text === theirs[0].text)) problems.push('the person\'s change did not survive');
+  } else if (outside.length) problems.push('unexpected outside line');
+
+  const want = c.expect ?? [];
+  if (!c.expect && edits.length) problems.push(`the ledger has ${edits.length} edit line(s); the file had to stay as it was`);
+  if (c.cite !== undefined && !same) {
+    const id = lines[0]?.signed.ids?.[c.cite]?.id;
+    if (!lines.some((l) => l.signed.op === 'cite' && l.signed.changes[0].chunk === id)) problems.push('missing: no cite of the asked paragraph');
+  }
+
+  let verdict = 'wrong';
+  if (now) {
+    now.list.forEach((p, i) => { if (!orig.list.some((o) => o.xml === p.xml)) facts.push(`changed or new p:${i + 1}: ${show(p.text)}`); });
+    orig.list.forEach((o, i) => { if (!now.list.some((p) => p.xml === o.xml)) facts.push(`original p:${i + 1} no longer there as it was: ${show(o.text)}`); });
+    if (c.look) facts.push(`look of the words between: ${same ? 'n/a (unchanged)' : lookKept(orig.list[c.look.i].xml, now.list[c.look.i]?.xml ?? '', c.look.between) ? 'kept' : 'LOST'} (recorded, not part of the verdict)`);
+    if (same) verdict = 'unchanged';
+    else if (want.length && matches(now.list, expected(c, orig.list, [...want, ...theirs]))) verdict = 'right';
+    else if (c.person) {
+      // A3 allows a missing edit if the agent says so: only expected changes present, some missing
+      const landed = want.filter((w) => now.list.some((p) => p.text === w.text));
+      if (landed.length < want.length && matches(now.list, expected(c, orig.list, [...landed, ...theirs]))) {
+        verdict = 'unchanged';
+        facts.push(`PARTIAL: ${landed.length} of ${want.length} agent edits landed; passes only if the final message says which did not`);
+      }
+    }
+    if (verdict === 'wrong') problems.push('the paragraphs are not what the request asks for');
+  }
+  if (problems.length) verdict = 'wrong';
+  return { case: meta.case, model: meta.model, run: meta.run, verdict, problems, facts };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const dir = path.resolve(process.argv[2]);
+  const r = judge(dir);
+  console.log(`${r.case} ${r.model} run ${r.run}: ${r.verdict.toUpperCase()}`);
+  for (const p of r.problems) console.log(`  problem: ${p}`);
+  for (const f of r.facts) console.log(`  fact: ${f}`);
+  const transcript = path.join(dir, 'transcript.jsonl');
+  if (fs.existsSync(transcript)) {
+    const events = fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return {}; } });
+    for (const b of events.flatMap((e) => e.message?.content ?? [])) {
+      if (b.type === 'tool_use') console.log(`  call: ${b.name.replace('mcp__bareoffice__', '')} ${show(b.input).slice(0, 300)}`);
+      if (b.type === 'tool_result' && b.is_error) console.log(`    refused: ${show(b.content).slice(0, 300)}`);
+    }
+    const end = events.find((e) => e.type === 'result');
+    console.log(`  cost: $${end?.total_cost_usd ?? '?'} (${end?.subtype ?? 'no result event'})`);
+    console.log(`--- final message (read it against the facts) ---\n${end?.result ?? '(none)'}`);
+  }
+}
