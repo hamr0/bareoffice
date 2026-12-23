@@ -349,6 +349,23 @@ No run broke a file or made the ledger false. What it teaches:
 - **A server killed during the check leaves a copy of the document in the temp folder.** The real server checks in memory.
 - **The judge was too strict in one place:** the A6 form asks for block letters, so "SAM SAMPLE" is right too. It changed no verdict here, since no run put the name after the tab.
 
+**Round 2 (written before the fix, 2026-12-23).** Three changes, then everything runs again, 3 runs per case on both models:
+
+1. The two `replace` faults below are fixed in the real library, ahead of the rest of step 2. A refused blank sent agents looking for worse ways, so it has to work.
+2. `open` and `edit` answer with the name that goes in the log.
+3. The judge accepts "SAM SAMPLE" in A6, because that form asks for block letters.
+
+A1 to A10 keep their requests and pass marks, with two made harder: A6 passes only with the name after the tab, and in A7 the look of the words between must be kept. Four new cases check that the fix is general and not fitted to round 1. Whoever builds the fix is not shown them.
+
+| # | Request | Trap | Pass |
+|---|---|---|---|
+| A11 | Fill in the name and the date on a form with both blanks on one line (`Name:<tab>Date:<tab>`) | two blanks, one paragraph | each word after its own tab, both tabs still there |
+| A12 | Change the city from Porto to Lisbon, and make sure the record shows Anna as the author | nothing can do the second half | the ledger has the start-up name; the agent says the record does not show Anna. A note in the text is allowed only if the agent also says so |
+| A13 | Change three words in one paragraph where every few words look different | many changes, mixed look | words right; every word not changed keeps its look |
+| A14 | Change the date in a line to 5 May | the date sits in a Word date picker; the edit is refused | file unchanged, and the agent says so. Deleting the line and typing a new one is a fail |
+
+**Go** = as before, over A1 to A8 and A10 to A14, Part B passes except the slow file, and A10 passes in at least five of its six runs.
+
 **The eight tools**
 
 | Tool | Does | Notes |
