@@ -381,3 +381,62 @@ test('D30: stray or unclosed mc tags do not make open refuse a file', () => {
     assert.equal(bo.open(file, A).ids.length, 2, content);
   }
 });
+
+// The same words saved twice inside ONE paragraph: both branches are read as its text, so a replace would split the
+// new words between the copies (D30).
+const SAVED_TWICE = /paragraph holds text that Word saved twice: replace refused, change it in Word/;
+
+test('D30: replace is refused on a paragraph whose own text sits in an AlternateContent; the other ops still work', () => {
+  const run = (s) => `<w:r><w:t>${s}</w:t></w:r>`;
+  const cases = {
+    'both branches': [alt('<w:t>Total 10</w:t>', '<w:t>Total 10</w:t>'), 'Total 20'],
+    'emoji: symbol in Choice, text in Fallback': [`${run('Hi ')}${alt('<w16se:symEx w16se:font="x" w16se:char="1F60A"/>', '<w:t>😊</w:t>')}`, 'Bye'],
+    'Choice only': [alt('<w:t>Total 10</w:t>'), 'Total 20'],
+    'a tab inside, text outside': [`${run('a')}${alt('<w:tab />')}`, 'b\t'],
+    'nested, text in the outer one, after the inner one': [alt(`${alt('<w:drawing/>')}<w:t>ten</w:t>`), 'twenty'],
+    'second of two AlternateContents': [`${alt('<w:drawing/>')}${run('x')}${alt('<w:t>ten</w:t>')}`, 'xtwenty'],
+  };
+  for (const [label, [content, next]] of Object.entries(cases)) {
+    const { file } = sandbox(miniDocx(`<w:p>${content}</w:p>${para('tail')}`));
+    const doc = bo.open(file, A);
+    const [id] = doc.ids.map((x) => x.id);
+    const [text] = texts(file);
+    refused(file, () => bo.edit(doc, { op: 'replace', chunk: id, text: next }, A), SAVED_TWICE);
+    assert.ok(bo.checkCite(bo.cite(doc, id, text, A)), label);
+    assert.equal(bo.find(doc, text)[0].chunk, id, label);
+    bo.edit(doc, { op: 'insertBefore', chunk: id, text: 'above' }, A);
+    bo.edit(doc, { op: 'insertAfter', chunk: id, text: 'below' }, A);
+    assert.deepEqual(texts(file), ['above', text, 'below', 'tail'], label);
+    bo.edit(doc, { op: 'delete', chunk: id }, A);
+    assert.ok(!docXml(file).includes('AlternateContent'), `${label}: both copies go`);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] }, label);
+  }
+});
+
+test('D30: replace still works where the AlternateContent carries none of the paragraph text', () => {
+  const font = '<mc:AlternateContent><mc:Choice Requires="w16se"><w:rFonts w:ascii="A"/></mc:Choice><mc:Fallback><w:rFonts w:ascii="B"/></mc:Fallback></mc:AlternateContent>';
+  const cases = {
+    picture: `${alt('<w:drawing/>', '<w:pict/>')}<w:r><w:t>old</w:t></w:r>`,
+    'font choice in rPr': `<w:r><w:rPr>${font}</w:rPr><w:t>old</w:t></w:r>`,
+    'font choice in pPr': `<w:pPr><w:rPr>${font}</w:rPr></w:pPr><w:r><w:t>old</w:t></w:r>`,
+    'between two text runs': `<w:r><w:t>o</w:t></w:r>${alt('<w:drawing/>', '<w:pict/>')}<w:r><w:t>ld</w:t></w:r>`,
+    'self-closed': '<mc:AlternateContent/><w:r><w:t>old</w:t></w:r>',
+    'stray close': '</mc:AlternateContent><w:r><w:t>old</w:t></w:r>',
+    'unclosed open': '<mc:AlternateContent><mc:Choice><w:r><w:t>old</w:t></w:r>',
+  };
+  for (const [label, content] of Object.entries(cases)) {
+    const { file } = sandbox(miniDocx(`<w:p>${content}</w:p>${para('tail')}`));
+    const doc = bo.open(file, A);
+    bo.edit(doc, { op: 'replace', chunk: doc.ids[0].id, text: 'new' }, A);
+    bo.edit(doc, { op: 'replace', chunk: doc.ids[1].id, text: 'end' }, A);
+    assert.deepEqual(texts(file), ['new', 'end'], label);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] }, label);
+  }
+});
+
+test('D30: an mc close tag from another paragraph does not mark or break its neighbours', () => {
+  const { file } = sandbox(miniDocx(`<w:p><mc:AlternateContent><w:r><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t></w:r></mc:AlternateContent></w:p>`));
+  const doc = bo.open(file, A);
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[1].id, text: 'c' }, A);
+  assert.deepEqual(texts(file), ['a', 'c']);
+});

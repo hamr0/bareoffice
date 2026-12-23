@@ -121,33 +121,43 @@ test('verify on a bomb that replaced a good file reports, never throws or inflat
 // ---------------------------------------------------------------- 4c2. hostile xml: each paragraph reads only its own bytes
 // Measured at n = 32000: the old scan took 4.9 s to 146 s per shape (4x per doubling), the fix 2 to 600 ms (2x per doubling).
 // The budget sits between the two, so a slow machine passes and a return to a quadratic scan does not.
+// It is CPU time of this process (user + system, GC and JIT threads included), not wall time: other processes taking
+// the cores stretch the wall clock several times over, and CPU time far less.
 const N = 32000;
 const BUDGET_MS = 2000;
 const rep = (s, n) => s.repeat(n);
+/** Run `fn` and return the CPU time it cost, in ms. */
+const cpuMs = (fn) => {
+  const t0 = process.cpuUsage();
+  fn();
+  const { user, system } = process.cpuUsage(t0);
+  return (user + system) / 1000;
+};
 const HOSTILE = {
   'wide paragraph (one paragraph, many children)': '<w:p>' + rep('<w:p><w:r><w:t>a</w:t></w:r></w:p>', N) + '</w:p>',
   'deep paragraphs (nested n levels)': rep('<w:p><w:r><w:t>a</w:t></w:r>', N) + rep('</w:p>', N),
   'unclosed <w:pPr>': rep('<w:p><w:pPr><w:r><w:t>a</w:t></w:r>', N) + rep('</w:p>', N),
   'paragraphs and cells nested alternately': rep('<w:p><w:tc>', N / 2) + rep('<w:t>a</w:t>', 4) + rep('</w:tc></w:p>', N / 2),
   'self-closed <w:t /> tags that cannot be told from open ones': '<w:p>' + rep('<w:t ', N) + '/></w:p>',
-  'nested twin AlternateContents': rep('<mc:AlternateContent><mc:Choice><w:p/></mc:Choice><mc:Fallback><w:p/>', N) + rep('</mc:Fallback></mc:AlternateContent>', N),
+  // N / 2 levels of two paragraphs each. Smaller lets a quadratic twin marking pass when run without coverage.
+  'nested twin AlternateContents': rep('<mc:AlternateContent><mc:Choice><w:p/></mc:Choice><mc:Fallback><w:p/>', N / 2) + rep('</mc:Fallback></mc:AlternateContent>', N / 2),
+  'many AlternateContents with text in one paragraph': '<w:p>' + rep('<mc:AlternateContent><mc:Choice><w:t>a</w:t></mc:Choice></mc:AlternateContent>', N) + '</w:p>',
+  'AlternateContents nested inside one paragraph': '<w:p>' + rep('<mc:AlternateContent><mc:Choice>', N) + '<w:t>a</w:t>' + rep('</mc:Choice></mc:AlternateContent>', N) + '</w:p>',
   'unclosed mc tags with no closing >': '<w:p>' + rep('<mc:AlternateContent ', N) + rep('<mc:Choice ', N) + '</w:p>',
 };
 for (const [name, inner] of Object.entries(HOSTILE)) {
   test(`refuse: hostile xml, ${name}, is read in linear time`, () => {
     const buf = miniDocx(inner);
-    const t0 = performance.now();
-    try { loadDocx(buf); } catch { /* a refusal is fine; a long wait is not */ }
-    const ms = performance.now() - t0;
+    const ms = cpuMs(() => {
+      try { loadDocx(buf); } catch { /* a refusal is fine; a long wait is not */ }
+    });
     assert.ok(ms < BUDGET_MS, `${name}: ${Math.round(ms)} ms for n=${N}`);
   });
 }
 
 test('refuse: hostile xml, a truncated document of paragraph tags with no closing >, is read in linear time', () => {
   const xml = rep('<w:p ', N); // a real docx ends in </w:document>, so this needs the bare xml
-  const t0 = performance.now();
-  paragraphs(xml);
-  const ms = performance.now() - t0;
+  const ms = cpuMs(() => paragraphs(xml));
   assert.ok(ms < BUDGET_MS, `${Math.round(ms)} ms for n=${N}`);
 });
 
@@ -158,9 +168,8 @@ test('refuse: an unclosed <w:t> is refused, and a hostile pile of them is refuse
   // a `</w:t>` later in the same paragraph is the old reading: the text runs up to it
   assert.equal(paragraphs(bodyXml('<w:p><w:t>a<w:b/>b</w:t></w:p>'))[0].text, 'a<w:b/>b');
   const buf = miniDocx(rep('<w:p><w:r><w:t>x</w:r></w:p>', N) + '<w:p><w:r><w:t>y</w:t></w:r></w:p>');
-  const t0 = performance.now();
-  assert.throws(() => loadDocx(buf), /unclosed <w:t>/);
-  assert.ok(performance.now() - t0 < BUDGET_MS);
+  const ms = cpuMs(() => assert.throws(() => loadDocx(buf), /unclosed <w:t>/));
+  assert.ok(ms < BUDGET_MS, `${Math.round(ms)} ms for n=${N}`);
 });
 
 // ---------------------------------------------------------------- 4d. encrypted, zip64

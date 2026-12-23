@@ -44,6 +44,7 @@ const PPR = /\s*<w:pPr>/y;
  * @property {string} text
  * @property {'table cell'|'text box'|null} mustStay deleting it would leave this container without a closing paragraph
  * @property {boolean} twin inside an AlternateContent with paragraphs in more than one branch: the same words saved twice
+ * @property {boolean} twinText some of its own text sits inside an AlternateContent within it: those words may be saved twice too
  */
 
 /**
@@ -55,7 +56,7 @@ export function paragraphs(xml) {
   /** @type {any[]} */ const spans = [];
   /** @type {any[]} */ const stack = []; // open paragraphs, cells and text boxes; `up` is the nearest paragraph around an entry, cells and boxes skipped
   // Open AlternateContents, apart from `stack`: a stray or unclosed mc tag is ignored, never a refusal to read.
-  /** @type {{first: number, branches: number, seen: boolean}[]} */ const alts = [];
+  /** @type {{first: number, branches: number, seen: boolean, at: number, para: any}[]} */ const alts = [];
   /** @type {number[]} */ const twins = []; // +1 where a twin's paragraphs start, -1 after they end
   const holdsParagraph = () => {
     const alt = alts[alts.length - 1];
@@ -69,14 +70,19 @@ export function paragraphs(xml) {
     const up = !top ? null : top.kind === 'p' ? top : top.up;
     if (t === '</mc:AlternateContent>') {
       const alt = alts.pop();
-      if (!alt || !alt.branches) continue;
+      if (!alt) continue;
+      if (alt.para && alt.para === up) { // opened and closed inside one paragraph: keep the outermost ranges only, in order
+        while (up.ranges.length && up.ranges[up.ranges.length - 1][0] > alt.at) up.ranges.pop();
+        up.ranges.push([alt.at, m.index]);
+      }
+      if (!alt.branches) continue;
       holdsParagraph(); // the branch around it holds these paragraphs too
       if (alt.branches > 1) {
         twins[alt.first] = (twins[alt.first] ?? 0) + 1;
         twins[spans.length] = (twins[spans.length] ?? 0) - 1;
       }
     } else if (t.startsWith('<mc:AlternateContent')) {
-      if (!t.endsWith('/>')) alts.push({ first: spans.length, branches: 0, seen: false });
+      if (!t.endsWith('/>')) alts.push({ first: spans.length, branches: 0, seen: false, at: m.index, para: up });
     } else if (t.startsWith('<mc:')) { // Choice or Fallback: a new branch starts
       const alt = alts[alts.length - 1];
       if (alt) alt.seen = false;
@@ -98,7 +104,7 @@ export function paragraphs(xml) {
     } else if (t.startsWith('<w:tbl')) {
       if (top && top.kind !== 'p') top.kids.push('tbl');
     } else {
-      const s = { kind: 'p', start: m.index, openEnd: m.index + t.length, end: -1, children: [], up, holder: top && top.kind !== 'p' ? top : null };
+      const s = { kind: 'p', start: m.index, openEnd: m.index + t.length, end: -1, children: [], ranges: [], up, holder: top && top.kind !== 'p' ? top : null };
       holdsParagraph();
       spans.push(s);
       if (s.holder) s.holder.kids.push(s);
@@ -112,7 +118,13 @@ export function paragraphs(xml) {
     p.twin = inTwins > 0;
     p.leaf = p.children.length === 0;
     p.segs = [];
+    p.twinText = false;
     let pos = 0;
+    let r = 0; // segs and ranges are both in xml order
+    const mark = (/** @type {number} */ at) => {
+      while (r < p.ranges.length && p.ranges[r][1] < at) r += 1;
+      if (r < p.ranges.length && p.ranges[r][0] < at) p.twinText = true;
+    };
     // The paragraph's own bytes: the gaps between its children. Nothing outside them is read, so paragraphs never rescan each other.
     // Within one gap it is not always linear: many unclosed `<w:tab `, `<w:br ` or `<w:cr ` before one `>` are quadratic (PRD D28).
     const gaps = [];
@@ -134,6 +146,7 @@ export function paragraphs(xml) {
       OWN.lastIndex = skip;
       for (let m = OWN.exec(gap); m; m = OWN.exec(gap)) {
         if (m[1]?.endsWith('/>')) continue; // self-closed <w:t />: no text
+        mark(a + m.index);
         if (m[1] !== undefined) {
           const inner = m.index + m[0].length;
           const close = gap.indexOf('</w:t>', inner);
@@ -153,7 +166,7 @@ export function paragraphs(xml) {
     const kids = p.holder ? p.holder.kids : [];
     const closing = kids[kids.length - 1] === p && (kids.length < 2 || kids[kids.length - 2] === 'tbl');
     p.mustStay = !closing ? null : p.holder.kind === 'tc' ? 'table cell' : 'text box';
-    delete p.children; delete p.holder; delete p.up;
+    delete p.children; delete p.ranges; delete p.holder; delete p.up;
   }
   return spans;
 }
@@ -201,6 +214,8 @@ export function checkText(text) {
  */
 export function replaceText(xml, p, next) {
   if (!p.leaf) throw new Error('paragraph holds a text box: edit refused');
+  // the changed characters would be split between the copies (D30)
+  if (p.twinText) throw new Error('paragraph holds text that Word saved twice: replace refused, change it in Word');
   if (typeof next !== 'string') throw new Error('new text must be a string');
   const old = p.text;
   if (old === next) return xml;
