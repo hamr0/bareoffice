@@ -1,0 +1,83 @@
+# Changelog
+
+## [0.1.0] - 2026-12-23
+
+First release. bareoffice is a small library that lets an agent read and edit a
+Word file (`.docx`) and keeps a signed record of what it did. It is a
+JavaScript library only: there is no command line tool and no MCP server, and
+`.docx` is the only format. It needs Node 22.2 or newer and has no runtime
+dependencies. Install with `npm install bareoffice`. The npm package carries
+TypeScript types; a GitHub install has none.
+
+### Added
+
+- **Read a document as paragraphs.** `open(file, { actor })` turns the body of
+  a `.docx` into chunks, one per paragraph. Each chunk has an ID that stays the
+  same when other paragraphs are inserted or deleted. `actor` names who is
+  acting. The path must be absolute.
+- **Find text.** `find(doc, text)` returns the chunks that hold the exact,
+  case-sensitive words.
+- **Edit in place.** `edit(doc, op, { actor })` can `replace`, `insertAfter`,
+  `insertBefore` or `delete` a paragraph. Only `word/document.xml` is
+  rewritten, and only where the edit is. Every other part of the file is
+  copied byte for byte.
+- **A signed record of every open, edit and cite.** Each document has its own
+  log, kept in `~/.bareoffice/` (or `BAREOFFICE_HOME`), outside the document.
+  Each line is signed with an ed25519 key that bareoffice makes in that folder,
+  and linked to the line before it by its hash. The words can be blanked later
+  and the log still verifies.
+- **Check the record.** `verify(file)` checks every link and signature, and
+  that the file on disk matches the last logged state. It writes nothing.
+- **Read the record back.** `history(file, chunkId?)` shows who did what and
+  when, with the text before and after. It does not check the log; `verify`
+  does.
+- **Prove a quote.** `cite(doc, chunk, quote, { actor })` returns a proof that
+  the exact words are in that paragraph of that version of the document.
+  `checkCite(citation)` checks it offline, without the document. It does not
+  tell you the document version is real: compare `doc_root` with one you
+  trust, such as the one in the log.
+- **Changes made outside bareoffice are caught.** If a person or another tool
+  changes the file, the next `open` logs each changed paragraph with the actor
+  `unknown`.
+- **Safe for two processes.** Writes to one document take a short lock, so two
+  processes cannot write over each other's log lines.
+- **A guide for you or your agent** in `bareoffice.context.md`, and a list of
+  the functions in `primitives.json`.
+
+### What it refuses
+
+A refused edit changes neither the file nor the log.
+
+- **Tracked changes** not yet accepted or rejected block every edit. Settle
+  them in Word first. Reading and citing still work.
+- **Text that is not plain typed text** cannot be replaced: fields (page
+  numbers, dates, tables of contents, form boxes), most content controls, and
+  other special forms. The words around it can be changed.
+- **One `replace` cannot reach across something that is not text**, such as a
+  check box, footnote mark, picture, symbol or equation. Change each side on
+  its own.
+- **Tabs, line breaks and non-breaking hyphens** cannot be written or removed
+  by `replace`.
+- **Text boxes that Word saved twice** are read but never edited.
+- **Paragraphs the document needs** cannot be deleted: the last one in a table
+  cell or text box, or one that holds a section break.
+- **Macro files** (`.docm`, or any file with macros) are read but never edited.
+- **Broken tags** in `word/document.xml`: every edit is refused. An edit that
+  would break them is refused too.
+- **Large or unusual files** are not opened: over 128 MiB, a
+  `word/document.xml` over 64 MiB unpacked, zip64 or encrypted zips.
+
+The full list of refusals is in `bareoffice.context.md`.
+
+### Known limits
+
+- Only the body is read. Headers, footers, footnotes, endnotes and comments are
+  not.
+- Old-style form check boxes, footnote marks, pictures, symbols and equations
+  do not show in the text bareoffice returns. A newer (content control) check
+  box does show, as a character such as `☐`, but `replace` cannot change it.
+- The record shows tampering; it does not prevent it. Whoever holds the key can
+  sign, and the newest lines can be cut off.
+- An agent with its own shell can reach the store. Block that on your side.
+- It does not check files for malware or hostile content, and text in a
+  document may carry instructions aimed at your agent.

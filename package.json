@@ -1,0 +1,47 @@
+{
+  "name": "bareoffice",
+  "version": "0.1.0",
+  "description": "Headless library for agents to read and edit office documents, with a signed, hash-chained trail of every change.",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./primitives.json": "./primitives.json"
+  },
+  "files": [
+    "src",
+    "types",
+    "primitives.json",
+    "README.md",
+    "bareoffice.context.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=22.2.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:primitives": "node scripts/gen-primitives.mjs",
+    "check:primitives": "node scripts/gen-primitives.mjs --check",
+    "build:types": "tsc",
+    "prepack": "npm run build:types",
+    "test": "node --test --experimental-test-coverage \"test/*.test.js\" && node examples/walk.js --no-bench",
+    "walk": "node examples/walk.js",
+    "release-check": "npm run typecheck && npm run check:primitives && npm test",
+    "prepublishOnly": "npm run release-check"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hamr0/bareoffice.git"
+  },
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "@types/node": "^22",
+    "typescript": "^5.9.0"
+  }
+}

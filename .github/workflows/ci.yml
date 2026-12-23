@@ -1,0 +1,44 @@
+# Push / PR gate. The typecheck job runs once; the tests run on three systems, because this library
+# ships file locks, paths and file modes. No lint step. Tests are hermetic and token-free.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    name: typecheck (tsc)
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run typecheck
+      # primitives.json is generated from the JSDoc; the committed file must match.
+      - run: npm run check:primitives
+      - run: npm run build:types
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      # npm test = unit tests with coverage, then the walk (all seven functions, tamper cases) without the timing section
+      - run: npm test

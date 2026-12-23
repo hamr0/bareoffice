@@ -1,0 +1,89 @@
+# bareoffice - Integration Guide
+
+## What this is
+
+bareoffice is a small headless library for an agent to read and edit a Word document (.docx) and leave a trail it cannot quietly rewrite. A document becomes chunks (paragraphs) with stable IDs. Every open, edit and cite adds one line to a signed, hash-chained ledger kept outside the document. Pure ESM, Node >= 22.2, zero runtime dependencies. This is Module 0: docx only.
+
+## What bareoffice is and is not
+
+- It is a reader, an in-place editor, a quote prover and a trail: `open`, `find`, `edit`, `cite`, `checkCite`, `verify`, `history`.
+- It is not an office suite: no formatting tools, no rendering, no xlsx/csv/pptx yet. Edits change the text of a paragraph in place; the rest of the file stays byte-identical.
+- It is tamper-evident, not tamper-proof, and not proof against prompt injection (see Threat model).
+
+## Minimal usage
+
+```js
+import { open, find, cite, checkCite, edit, verify } from 'bareoffice';
+
+const actor = { actor: 'agent:a' };            // who is acting; never 'unknown'
+const doc = open('/home/me/work/report.docx', actor);
+const [hit] = find(doc, 'net 30 days');          // { chunk, addr: 'p:12', at: 40 }
+const c = cite(doc, hit.chunk, 'net 30 days', actor);
+checkCite(c);                                    // true, offline, no document needed
+edit(doc, { op: 'replace', chunk: hit.chunk, text: 'Payment is due within 14 days.' }, actor);
+verify('/home/me/work/report.docx');             // { ok: true, problems: [] }
+```
+
+## Configuration
+
+| Setting | Meaning |
+|---|---|
+| `BAREOFFICE_HOME` (env) | The store. Absolute path, default `~/.bareoffice`. Holds `key`, `key.pub` and one `<mirrored doc path>.jsonl` ledger per document. Folders 0700, files 0600. |
+| `{ actor }` | Required on `open`, `edit`, `cite`. A non-empty string other than `unknown` (reserved for `outside` lines). |
+
+## Public API
+
+The full list, with when to use each, signature, how it fails and an example, is `primitives.json` (generated from the JSDoc in `src/index.js`; `npm run build:primitives`).
+
+- `open(file, { actor })` -> `Doc`. Assigns chunk IDs on first sight, logs an `outside` line if the file changed behind bareoffice's back, then logs `open`.
+- `find(doc, text)` -> `[{ chunk, addr, at }]`. Chunks whose text contains `text` (exact, case-sensitive); `at` is the first match's offset in the chunk. Read only: not a ledger line, since `open` already logged the read and `cite` logs what is quoted.
+- `edit(doc, op, { actor })`. `op` is `replace`, `insertAfter`, `insertBefore` (each with `chunk`, `text`) or `delete` (`chunk`). Logged before the file is written; an insert line also signs `anchor`, the chunk you pointed at.
+- `cite(doc, chunk, quote, { actor })` -> `{ doc_root, chunk, chunk_hash, index, size, proof, text, quote }`. Refuses a quote that is not word for word inside the chunk. The ledger line keeps the quote in its `text` part.
+- `checkCite(citation)` -> boolean. Offline and never throws: the quote is inside `text`, `text` hashes to `chunk_hash`, and `proof` leads to `doc_root`. It proves the quote is in a document whose root is `doc_root`; comparing that root with one you trust (the one on a ledger line) is your job.
+- `verify(file)` -> `{ ok, problems, redacted? }`. Replays the ledger: chain, signatures, roots, and that the file on disk matches (a mismatch reads "changed outside bareoffice", which can also mean an interrupted write: the next `open` logs the file as it now stands as an `outside` line by `unknown`, so the interrupted edit does not land). Does not throw on a damaged document; it throws `ledger is busy` if another process holds the write lock for over 2 s. Writes nothing.
+- `history(file, chunkId?)` -> the timeline with before/after texts (null when redacted); a cite event also has `quote`, null unless it matches the signed `quote_hash`; an `insertAfter` or `insertBefore` event also has `anchor`, the chunk ID the caller pointed at.
+
+## Architecture
+
+One ledger per document. Each line has a `signed` part (seq, prev hash, time, actor, op, changes, roots, file hash, plus `quote_hash` on cite lines and `anchor` on insert lines; chained and ed25519-signed) and a `text` part (the words, keyed by their hash, not signed). Blanking a text entry is redaction and still verifies; changing one is tampering. The document root is an RFC 6962 Merkle root over `(chunk ID, text hash)` leaves, so it covers the IDs too.
+
+## What's NOT in bareoffice, and why
+
+- No MCP server or CLI yet (Module 1). Agents use the library; the CLI will be for the operator only.
+- No xlsx, csv or pptx (later modules).
+- No guard against an agent's own shell: the path guard covers bareoffice's tools only. The operator must deny `~/.bareoffice/` to the agent's other tools.
+
+## Threat model summary
+
+- Guaranteed: an edit, read or quote that went through bareoffice is in a signed chain; deleting or reordering a middle line, or changing a signed field, is caught by `verify`; a change made outside bareoffice is logged on the next `open` as `outside`, actor `unknown`.
+- Not guaranteed: the newest lines can be cut until a later stamp; whoever holds the key can sign; document text is untrusted data and may carry instructions aimed at the agent. Acting on it is the agent's responsibility.
+- Not a file vetter: bareoffice never damages a file and never lies in the log, but it does not check for malware or hostile content. Whoever hands the file over does that first (for example with ClamAV). A rigged file can make a read slow.
+
+## Gotchas
+
+- Only the body (`word/document.xml`) is read: headers, footers, footnotes, endnotes and comments are not, so `find` never sees them, and an outside change to one logs an `outside` line that lists no changed paragraph.
+- A handle goes stale: after any outside change (or `file changed since open`), call `open` again.
+- `find` and `cite` read the file; a quote must match exactly, including case and spacing.
+- `cite` returns the full chunk text with the proof, so a citation is as private as the paragraph it carries.
+- Macro-enabled files (.docm, VBA parts) are readable, never edited.
+- Files over 128 MiB are refused. So is a document.xml with an unclosed `<w:t>` (`open` throws `unclosed <w:t>`).
+- A ledger made before a change in how paragraphs are read does not carry across it (for example, a table inside a text box used to count as the outer paragraph's text, and text moved away with Track Changes used to be read where it had been). `verify` then reports a root mismatch and every edit is refused; move that document's ledger out of the store and `open` it again to start a new one. Do not `cite` on such a ledger either: `cite` is not refused and adds a line, and for a paragraph that is now read differently `checkCite` returns false and, if the quote is only part of the paragraph, `verify` adds `cite text holds words that are not the signed quote_hash (swapped quote)`. From this cause, that is not tampering.
+- Only the text a person would call current is read: deleted text and text moved away with Track Changes are not. One exception: a tab, line break or non-breaking hyphen deleted with Track Changes, and not yet accepted, is still read.
+- A tab is read as a tab, a line break as a newline and a non-breaking hyphen as `-`. Legacy form check boxes, footnote and endnote marks, pictures, symbols (`w:sym`), soft hyphens and equations are not in the text bareoffice returns, so an agent cannot see where they sit: a form line reads ` Yes  No`, with no sign of its boxes. A content-control check box is different: its box character (such as `☐`) is read as text, but `replace` cannot change it.
+- Outstanding tracked changes (not yet accepted or rejected) block every edit: settle them in Word first. `open`, `find`, `cite`, `verify` and `history` still work. Track Changes merely switched on blocks nothing.
+- `replace` changes plain typed text only. Text that Word fills in or keeps in a special form is refused: a field (page number, date, table of contents, form box), a content control that is more than a wrapper (data binding, dropdown, date, checkbox, lock, gallery, placeholder, or anything unknown), a symbol or emoji saved twice, ruby, and any construct bareoffice does not know. The words around it can be changed, but one `replace` must not reach across it: change each side on its own. At the end of a paragraph that ends in such a piece there is no plain place for new words, so that is refused too.
+- `replace` never reaches across something that is not text (a check box, footnote mark, picture, symbol, equation, or any element not known to be harmless; comments and bookmarks are harmless): the message says `something that is not text ... sits there`. Change the words on each side on its own, one `replace` per side. New words added exactly where such a thing sits, between typed text on both sides (`cat` to `cats` before a footnote mark), are refused too: nobody can tell which side is meant. One `replace` cannot say which side. Words appended to a paragraph that ends in such a thing are written before it, so a trailing footnote mark moves to the end of the new words.
+- `replace` cannot remove or move a tab, line break or non-breaking hyphen, or write a tab or line break. New words also cannot go where there is no typed text between a tab, line break or non-breaking hyphen and the start or end of the paragraph or another of them (filling the blank after `Name:` and a tab): the message is `edit would not apply cleanly`.
+- `insertAfter`, `insertBefore` and `delete` are refused inside a field that spans paragraphs (such as a table of contents) or inside such a content control, and `delete` also for a paragraph that holds only part of a field.
+- A paragraph that holds a text box refuses `replace` and `delete` (`insertBefore` and `insertAfter` work; `insertAfter` lands after the box), and that includes a text box holding a table: the paragraph's text is only the text outside the box, and each paragraph inside the box is its own chunk.
+- Word can save one text box twice (a new form and an old one, inside `<mc:AlternateContent>`). Each copy is its own chunk, so `find` returns both, and `cite` works on either. Every edit on either copy is refused (`replace`, `insertAfter`, `insertBefore`, `delete`): changing one would make apps show different words, so change it in Word.
+- Word can also save a few words or a symbol twice inside one paragraph (an emoji, for example). The paragraph's text then holds what every copy says (`Total 10Total 10`, or `😊` kept as text in one copy only). `replace` may change the other words, never these; `delete` (both copies go), inserts, `find` and `cite` work.
+- `delete` is refused for the last paragraph in a table cell or a text box, and for a paragraph that holds a section break.
+- `insertAfter` and `insertBefore` copy the neighbour's paragraph look (style, alignment, numbering and so on), but no section break. The inserted paragraph is not itself recorded as a Word tracked change: the record of it is the ledger.
+- Every edit is refused unless the tags of the new `word/document.xml` are sound: they pair up and nest, every attribute is written `name="value"`, and no tag has the same attribute name twice (names as written; namespaces are not resolved). A document that already breaks this can be read and cited, but every edit on it is refused: `word/document.xml already has broken tags`, or `broken markup in word/document.xml` for markup with no end (a stray `<`, an unclosed comment). This checks tags and attribute names only; it is not XML validation.
+- Two processes on one document: each write takes a short lock (`<ledger>.lock`, in the store). A second writer waits up to 2 s, then throws `ledger is busy`; a writer whose handle is behind the other's edit throws `ledger moved on`: open again. `open` takes the same lock for its reads. `verify` takes no lock and writes nothing (it works on a read-only store): it waits until no lock exists, reads, and re-checks, so it never sees a write half done; it too throws `ledger is busy` after 2 s. The error names the lock file: delete it only if no bareoffice process is running. A lock whose process is dead (or is our own) is taken over; one whose process is alive never is, however long it is held.
+
+## Constraints
+
+- Node >= 22.2, ESM, no runtime dependencies.
+- The path of a document must be absolute and must not resolve inside the store. The store check is case-sensitive: on macOS and Windows disks a path in different letter case gets past it.
