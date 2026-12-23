@@ -52,7 +52,7 @@ The full contract, for you or your agent, is in [bareoffice.context.md](bareoffi
 ## It tells you the truth
 
 - **Edits made outside bareoffice are caught.** If a person or another tool changes the file, the next open logs every changed chunk, before → after, with actor `unknown`.
-- **The log is kept apart from the document.** The store is `~/.bareoffice/`, and bareoffice refuses every document path into it. An agent with its own shell can still reach it, so close that door on your side.
+- **The log is kept apart from the document.** The store is `~/.bareoffice/`, and bareoffice refuses document paths into it (matched case-sensitively, so a path in different letter case gets past on macOS and Windows disks). An agent with its own shell can still reach it, so close that door on your side.
 - **Known limits are written down, not hidden.** It is tamper-evident, not tamper-proof, and it is not proof against prompt injection. It does not vet files either: scan files you don't trust before you hand them over. See the threat model in [bareoffice.context.md](bareoffice.context.md).
 
 ## bare suite

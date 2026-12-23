@@ -6,7 +6,7 @@ npm run walk
 
 This is the demo, the bench and the hand walk in one script (`examples/walk.js`). It works on a copy of `test/fixtures/fixture.docx` with a throwaway store (a temp `BAREOFFICE_HOME`), so your real `~/.bareoffice` and your documents are never touched. It takes a few seconds, and exits 1 if anything fails.
 
-`npm test` runs the same walk without the speed section (`--no-bench`: timings are noisy on shared CI runners), after the unit tests and their coverage report. `npm run release-check` runs the full walk, with speed.
+`npm test` runs the same walk without the speed section (`--no-bench`: timings are noisy on shared CI runners), after the unit tests and their coverage report. `npm run release-check` runs the typecheck, the primitives check and `npm test`, so it has no speed section either: only `npm run walk`, by hand, times it.
 
 ## How to read the output
 

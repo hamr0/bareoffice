@@ -49,7 +49,7 @@ Neither one leaves a trail you can trust. You can't tell **which cell or paragra
 | D12 | **Per-cell traceability.** Every changed cell or paragraph gets its own before/after hash in the log line. |
 | D13 | **The audit store lives outside the agent's folder** (default `~/.bareoffice/`). The log takes the document's name plus `.jsonl` (`report.docx` → `report.docx.jsonl`). The MCP server is the only writer. `export` hands a copy to an auditor. (hamr, 2026-12-11) |
 | D14 | **Reuse means copy, never import.** Code from sibling projects (fwdloop, bareloop, bareguard, mailproof) is copied in full and adapted to bareoffice. Each copied file gets a `borrowed-from: <repo> <file>@<commit>` header. No sibling is a dependency, so bareoffice ships with **zero** runtime dependencies. (hamr, 2026-12-11) |
-| D15 | **Code blocks every path into the store.** Every path an agent hands to bareoffice goes through one path guard. That guard is copied from bareguard's `fs.js`: it refuses relative and `~` paths, follows symlinks to the real path, and denies on a dangling link, a loop or a permission error. Any path that resolves inside `~/.bareoffice/` is refused, for reads and writes alike. (hamr, 2026-12-11) |
+| D15 | **Code blocks every path into the store.** Every path an agent hands to bareoffice goes through one path guard. That guard is copied from bareguard's `fs.js`: it refuses relative and `~` paths, follows symlinks to the real path, and denies on a dangling link, a loop or a permission error. Any path that resolves inside `~/.bareoffice/` is refused, for reads and writes alike. (Limit: the match is case-sensitive, so on macOS and Windows disks a path in different letter case is not caught.) (hamr, 2026-12-11) |
 | D16 | **Tamper-evident as far as we can push it, and honest about the rest.** Known limits are written down here (§4) and in `bareoffice.context.md`. bareoffice is **not** proof against prompt injection. (hamr, 2026-12-11) |
 | D17 | **Reads are logged too.** `open` and `cite` each add a line, so the log shows what the agent read and quoted, not only what it changed. (Claude's pick, not objected to; flip if wanted) |
 | D18 | **Macro files** (.docm, .xlsm, .pptm) can be read but not edited in v1. (Claude's pick, not objected to; flip if wanted) |
@@ -123,7 +123,7 @@ This is layered, because no single layer is enough.
 | Operator's signature on every line | an agent writing lines that look real without the key | 0 |
 | Root + file hash on every line | editing the document behind bareoffice's back (caught, then logged as `outside`) | 0 |
 | The MCP server is the only writer; the agent calls tools and never gets a write path | casual or accidental log edits | 0 |
-| Path guard (D15): any path into `~/.bareoffice/` is refused, even through a symlink | the agent using bareoffice's own tools to read or overwrite the key or the log | 0 |
+| Path guard (D15): any path into `~/.bareoffice/` is refused, even through a symlink (matched case-sensitively: different letter case gets past on macOS and Windows disks) | the agent using bareoffice's own tools to read or overwrite the key or the log | 0 |
 | OTS stamp on the log's last-line hash, at the end of each session | rewriting the **whole** log after the stamp | 4 |
 | Tessera add-on | the operator and the agent agreeing to rewrite history; gives a third party a shared view | 6 |
 
@@ -244,7 +244,7 @@ The library lives in `src/`: 1636 lines (2026-12-23), zero runtime dependencies.
 - **Extra guards:** control characters and lone surrogates are refused in new text; log hashes are shape-checked before any path is built (a tampered log can't make `history` read `../../key`); files over 128 MB are refused; the actor can't be `unknown`; macros are detected by extension, by part and by content type.
 - **Every new guard was broken on purpose and seen to go red.**
 - **Speed** (1500 paragraphs): first open 264 ms, open again 116 ms, edit 157 ms, cite 72 ms, verify 142 ms.
-- **Still not verified:** opening in Word; Windows and macOS.
+- **Still not verified:** opening in Word. CI (2026-12-23, `d784d4b`) passed on Linux and Windows with Node 22 and 24, and on macOS with Node 24; macOS with Node 22 has not run.
 
 ---
 
@@ -324,4 +324,4 @@ Each copied file gets a `borrowed-from:` header, like fwdloop's files do. We tak
 - If the crash comes after the file and `ids.json` are written but before the log line, nothing is lost (`verify` flags it), but the doc is **jammed**: `open` refuses, because that same mismatch is also the sign of a tampered `ids.json`.
 - Fix in the real build: write the log line **first** (intent, then apply), or add an explicit operator `repair` command. Decide when building Module 0.
 - ~~Q10 — Rebuild `ids.json` from the log?~~ Settled by D22: there is no `ids.json`; IDs are replayed from the ledger. Old text: Record the first ID list in the first log line, so `ids.json` becomes a pure cache that can be rebuilt by replaying the log. That removes the lag rule and the tamper-versus-crash question entirely, and lets `verify` replay roots from the log alone. The cost is a first line of about 100 KB for 1500 paragraphs. The build agent recommends doing it before 1.0.
-- **Q7 — Name of the npm package.** `bareoffice` was free on npm on 2026-12-11 (`npm view bareoffice` gave a 404). It is only claimed once we publish.
+- ~~Q7 — Name of the npm package.~~ Settled: `bareoffice`. It was free on npm on 2026-12-11; `0.0.1` there is a name reservation, not a release of the library. Releases are published by `.github/workflows/publish.yml`, run by hand.

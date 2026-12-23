@@ -86,4 +86,4 @@ One ledger per document. Each line has a `signed` part (seq, prev hash, time, ac
 ## Constraints
 
 - Node >= 22.2, ESM, no runtime dependencies.
-- The path of a document must be absolute and must not resolve inside the store.
+- The path of a document must be absolute and must not resolve inside the store. The store check is case-sensitive: on macOS and Windows disks a path in different letter case gets past it.
