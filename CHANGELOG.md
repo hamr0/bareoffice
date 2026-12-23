@@ -5,7 +5,7 @@
 First release. bareoffice is a small library that lets an agent read and edit a
 Word file (`.docx`) and keeps a signed record of what it did. It is a
 JavaScript library only: there is no command line tool and no MCP server, and
-`.docx` is the only format. It needs Node 22 or newer and has no runtime
+`.docx` is the only format. It needs Node 22.2 or newer and has no runtime
 dependencies. Install with `npm install bareoffice`. The npm package carries
 TypeScript types; a GitHub install has none.
 

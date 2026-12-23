@@ -2,7 +2,7 @@
 
 ## What this is
 
-bareoffice is a small headless library for an agent to read and edit a Word document (.docx) and leave a trail it cannot quietly rewrite. A document becomes chunks (paragraphs) with stable IDs. Every open, edit and cite adds one line to a signed, hash-chained ledger kept outside the document. Pure ESM, Node >= 22, zero runtime dependencies. This is Module 0: docx only.
+bareoffice is a small headless library for an agent to read and edit a Word document (.docx) and leave a trail it cannot quietly rewrite. A document becomes chunks (paragraphs) with stable IDs. Every open, edit and cite adds one line to a signed, hash-chained ledger kept outside the document. Pure ESM, Node >= 22.2, zero runtime dependencies. This is Module 0: docx only.
 
 ## What bareoffice is and is not
 
@@ -85,5 +85,5 @@ One ledger per document. Each line has a `signed` part (seq, prev hash, time, ac
 
 ## Constraints
 
-- Node >= 22, ESM, no runtime dependencies.
+- Node >= 22.2, ESM, no runtime dependencies.
 - The path of a document must be absolute and must not resolve inside the store.

@@ -182,8 +182,8 @@ test('store folders are 0700 and ledgers 0600 (D26): the home and every mirrored
 });
 
 test('two documents with the same name in different folders get separate ledgers, named by their mirrored paths', () => {
-  const { dir, file } = sandbox(fixture('fixture'));
-  const sub = path.join(dir, 'sub');
+  const { file } = sandbox(fixture('fixture'));
+  const sub = path.join(path.dirname(file), 'sub'); // the resolved folder: the ledger signs the real path (macOS /var)
   fs.mkdirSync(sub);
   const other = path.join(sub, 'doc.docx');
   fs.copyFileSync(fixture('special'), other);
