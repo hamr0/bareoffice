@@ -111,7 +111,7 @@ const obj = (properties, required) => ({ type: 'object', properties, required, a
 const TOOLS = [
   { name: 'open', description: `Open a .docx file (absolute path) and get an outline of its paragraphs with their chunk IDs. Call it before read, find, edit or cite, and again if the file has changed. ${UNTRUSTED}`,
     inputSchema: obj({ file: str }, ['file']),
-    run: ({ file }) => { const d = open(file, who); docs.set(d.path, d); return outline(d); } },
+    run: ({ file }) => { const d = open(file, who); docs.set(d.path, d); return { ...outline(d), loggedAs: actor }; } },
   { name: 'read', description: `Read the text of an open document: chunk ID, address and text of each paragraph. All of it, or paragraphs from..to. A long result has "next": read again with from set to it. ${UNTRUSTED}`,
     inputSchema: obj({ file: str, from: int, to: int }, ['file']),
     run: ({ file, from, to }) => read(handle(file), from, to) },
@@ -120,7 +120,7 @@ const TOOLS = [
     run: ({ file, text }) => find(handle(file), text) },
   { name: 'edit', description: 'Change an open document. Takes a list of edits, applied in order; all are checked before any is written. replace: new text for a paragraph. insertAfter / insertBefore: a new paragraph next to one. delete: remove a paragraph. "chunk" is a chunk ID from open, read or find.',
     inputSchema: obj({ file: str, edits: { type: 'array', minItems: 1, items: obj({ op: { type: 'string', enum: ['replace', 'insertAfter', 'insertBefore', 'delete'] }, chunk: str, text: str }, ['op', 'chunk']) } }, ['file', 'edits']),
-    run: ({ file, edits }) => editAll(handle(file), edits) },
+    run: ({ file, edits }) => ({ ...editAll(handle(file), edits), loggedAs: actor }) },
   { name: 'cite', description: 'Prove that an exact quote is in a paragraph of an open document. Returns a citation that can be checked without the document.',
     inputSchema: obj({ file: str, chunk: str, quote: str }, ['file', 'chunk', 'quote']),
     run: ({ file, chunk, quote }) => cite(handle(file), chunk, quote, who) },
@@ -138,7 +138,7 @@ const TOOLS = [
 const text = (s, isError) => ({ content: [{ type: 'text', text: s }], isError });
 const protocol = createProtocol({
   serverInfo: { name: 'bareoffice', title: 'bareoffice', version: '0.0.0-poc' },
-  instructions: `Read and edit Word (.docx) documents, with a signed log of every change. Pass the absolute file path to every tool; open a file first. A document is a list of paragraphs, each with a chunk ID. ${UNTRUSTED}`,
+  instructions: `Read and edit Word (.docx) documents, with a signed log of every change. Pass the absolute file path to every tool; open a file first. A document is a list of paragraphs, each with a chunk ID. Every change is logged under the name in "loggedAs", which is set when the server starts. ${UNTRUSTED}`,
   listTools: () => TOOLS.map(({ run, ...t }) => t),
   callTool: (name, args) => {
     const tool = TOOLS.find((t) => t.name === name);

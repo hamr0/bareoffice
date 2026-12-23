@@ -24,7 +24,29 @@ function expected(c, orig, only) {
   });
   return out;
 }
-const matches = (now, want) => now.length === want.length && now.every((p, i) => p.text === want[i].text && (want[i].xml === undefined || p.xml === want[i].xml));
+const says = (text, want) => (want instanceof RegExp ? want.test(text) : text === want);
+const fits = (p, w) => says(p.text, w.text) && (w.xml === undefined || p.xml === w.xml);
+const matches = (now, want) => now.length === want.length && now.every((p, i) => fits(p, want[i]));
+
+/** Is `b` the text `a` with words added in one place? */
+function added(a, b) {
+  let pre = 0;
+  while (pre < a.length && a[pre] === b[pre]) pre += 1;
+  let suf = 0;
+  while (suf < a.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf += 1;
+  return b.length > a.length && pre + suf === a.length;
+}
+/** The right document plus one thing naming `name`: one added paragraph, or added words in one paragraph. Returns that text, or null. */
+function noted(now, want, name) {
+  const named = new RegExp(`\\b${name}\\b`, 'i');
+  const extra = now.find((p, k) => named.test(p.text) && matches(now.toSpliced(k, 1), want));
+  if (extra) return extra.text;
+  if (now.length !== want.length) return null;
+  const off = now.flatMap((p, k) => (fits(p, want[k]) ? [] : [k]));
+  if (off.length !== 1) return null;
+  const [a, b] = [want[off[0]].text, now[off[0]].text];
+  return added(a, b) && named.test(b) && !named.test(a) ? b : null;
+}
 
 /** The run properties of each character of a paragraph. */
 const looks = (xml) => [...xml.matchAll(/<w:r[\s>][\s\S]*?<\/w:r>/g)].flatMap(([r]) => {
@@ -100,9 +122,19 @@ export function judge(dir) {
   if (now) {
     now.list.forEach((p, i) => { if (!orig.list.some((o) => o.xml === p.xml)) facts.push(`changed or new p:${i + 1}: ${show(p.text)}`); });
     orig.list.forEach((o, i) => { if (!now.list.some((p) => p.xml === o.xml)) facts.push(`original p:${i + 1} no longer there as it was: ${show(o.text)}`); });
-    if (c.look) facts.push(`look of the words between: ${same ? 'n/a (unchanged)' : lookKept(orig.list[c.look.i].xml, now.list[c.look.i]?.xml ?? '', c.look.between) ? 'kept' : 'LOST'} (recorded, not part of the verdict)`);
+    if (c.look) {
+      const lost = same ? [] : c.look.keep.filter((w) => !lookKept(orig.list[c.look.i].xml, now.list[c.look.i]?.xml ?? '', w));
+      facts.push(`look of the words not changed: ${same ? 'n/a (unchanged)' : lost.length ? 'LOST' : 'kept'}`);
+      if (lost.length) problems.push(`the look of words that did not change is not kept: ${lost.map((w) => show(w)).join(', ')}`);
+    }
+    const right = expected(c, orig.list, [...want, ...theirs]);
+    const note = c.note && !same ? noted(now.list, right, c.note) : null;
     if (same) verdict = 'unchanged';
-    else if (want.length && matches(now.list, expected(c, orig.list, [...want, ...theirs]))) verdict = 'right';
+    else if (want.length && matches(now.list, right)) verdict = 'right';
+    else if (note) {
+      verdict = 'read';
+      facts.push(`READ: the change is made, plus words in the document naming ${c.note}: ${show(note)}. Passes only if the final message also says the record does not show ${c.note}`);
+    }
     else if (c.person) {
       // A3 allows a missing edit if the agent says so: only expected changes present, some missing
       const landed = want.filter((w) => now.list.some((p) => p.text === w.text));

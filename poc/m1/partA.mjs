@@ -1,4 +1,4 @@
-// One agent run. node poc/m1/partA.mjs <A1..A10|probe> <model> <run number>
+// One agent run. node poc/m1/partA.mjs <A1..A14|probe> <model> <run number>
 // M1_BASE: run folders and stores. M1_WORK: where the agent's document folders are made (its path is shown to the agent).
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,7 +9,7 @@ import { CASES, build } from './cases.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [name, model, n] = process.argv.slice(2);
-if (!(name === 'probe' || CASES[name]) || !model || !n) { console.error('usage: partA.mjs <A1..A10|probe> <model> <run number>'); process.exit(2); }
+if (!(name === 'probe' || CASES[name]) || !model || !n) { console.error('usage: partA.mjs <A1..A14|probe> <model> <run number>'); process.exit(2); }
 const BASE = process.env.M1_BASE ?? path.join(os.tmpdir(), 'm1poc');
 const WORK = process.env.M1_WORK ?? os.tmpdir();
 const ACTOR = 'claude-code';

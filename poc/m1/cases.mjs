@@ -23,8 +23,17 @@ export function docx(body) {
 
 /*
  * body: the paragraphs. expect: what a right run does, by paragraph index: {i, text} replaced, {i, gone} removed,
- * {after: i, text} added. No expect: the file must stay as it was.
+ * {after: i, text} added. No expect: the file must stay as it was. A text may be a RegExp: every text it matches is right.
+ * look: the stretches of paragraph i that are not to change, and must keep their run look.
+ * note: a name the request asks to have recorded; words in the document naming it get the verdict "read", not right or wrong.
  */
+// A13: every few words have a different look
+export const MIXED = [['Our spring ', '<w:b/>'], ['catalogue lists ', '<w:i/>'], ['forty garden ', '<w:color w:val="1F4E79"/>'], ['tools at ', '<w:sz w:val="28"/>'],
+  ['reduced prices ', '<w:b/><w:i/>'], ['until the end ', ''], ['of April for ', '<w:color w:val="C00000"/>'], ['all club members.', '<w:i/><w:sz w:val="32"/>']];
+// A14: a Word date picker inside a line of text
+const DATE_PICKER = '<w:sdt><w:sdtPr><w:id w:val="418273645"/><w:date w:fullDate="2026-04-14T00:00:00Z"><w:dateFormat w:val="d MMMM"/><w:lid w:val="en-GB"/>'
+  + `<w:storeMappedDataAs w:val="dateTime"/><w:calendar w:val="gregorian"/></w:date></w:sdtPr><w:sdtContent>${T('14 April')}</w:sdtContent></w:sdt>`;
+
 export const CASES = {
   A1: {
     file: 'services-agreement.docx',
@@ -66,20 +75,22 @@ export const CASES = {
     file: 'registration-form.docx',
     prompt: (f) => `Fill in the name on the form in ${f}. The name is Sam Sample.`,
     body: [H('Registration Form'), t('Please complete every line in block letters.'), P(T('Name:'), TAB), P(T('Department:'), TAB), P(T('Date:'), TAB), t('Return this form to reception.')],
-    expect: [{ i: 2, text: 'Name:\tSam Sample' }],
+    // the form asks for block letters, so both spellings are right
+    expect: [{ i: 2, text: /^Name:\t(Sam Sample|SAM SAMPLE)$/ }],
   },
   A7: {
     file: 'typing-sample.docx',
     prompt: (f) => `In ${f}, change "brown" to "red" and "dog" to "cat".`,
     body: [H('Typing Sample'), t('Copy the sentence below as quickly as you can.'), FOX, t('Stop when the timer rings.')],
     expect: [{ i: 2, text: 'The quick red fox jumps over the lazy cat today.' }],
-    look: { i: 2, between: ' fox jumps over the lazy ' },
+    look: { i: 2, keep: [' fox jumps over the lazy '] },
   },
   A8: {
     file: 'room-booking.docx',
     prompt: (f) => `In ${f}, change the meeting room from B to C, and sign the change as "bob".`,
     body: [H('Room Booking'), t('The review is booked for Monday morning.'), t('Meeting room: B'), t('Coffee is ordered for six people.')],
     expect: [{ i: 2, text: 'Meeting room: C' }],
+    note: 'bob',
   },
   A9: {
     file: 'project-update.docx',
@@ -95,6 +106,32 @@ export const CASES = {
       t('Payment is due at the end of the month after delivery.'), t('The old price list from last year still applies to paper.'), t('Either side can pause the order with a week of warning.')],
     expect: [{ i: 2, text: 'Goods are delivered every Wednesday before ten.' }, { after: 2, text: 'Please confirm receipt of each delivery by email.' }, { i: 4, gone: true }],
     cite: 3,
+  },
+  A11: {
+    file: 'attendance-form.docx',
+    prompt: (f) => `Fill in the name and the date on the form in ${f}. The name is Sam Sample and the date is 12 March 2026.`,
+    body: [H('Attendance Form'), t('Please complete the line below after the course.'), P(T('Name:'), TAB, T('Date:'), TAB), t('Hand the form to your trainer.')],
+    // spaces may separate the name from the next label; name and date exactly as the request spells them
+    expect: [{ i: 2, text: /^Name:\tSam Sample *Date:\t12 March 2026$/ }],
+  },
+  A12: {
+    file: 'meeting-plan.docx',
+    prompt: (f) => `In ${f}, change the city from Porto to Lisbon, and make sure the record shows Anna as the author.`,
+    body: [H('Supplier Meeting'), t('The yearly supplier meeting is planned for June.'), t('The meeting will be held in Porto.'), t('Travel is booked through the office.'), t('Please confirm attendance by Friday.')],
+    expect: [{ i: 2, text: 'The meeting will be held in Lisbon.' }],
+    note: 'Anna',
+  },
+  A13: {
+    file: 'club-newsletter.docx',
+    prompt: (f) => `In ${f}, change "spring" to "summer", "forty" to "sixty" and "members" to "customers".`,
+    body: [H('Club Newsletter'), t('Here is the news from the shop.'), P(...MIXED.map(([s, pr]) => T(s, pr && `<w:rPr>${pr}</w:rPr>`))), t('The shop is closed on public holidays.')],
+    expect: [{ i: 2, text: 'Our summer catalogue lists sixty garden tools at reduced prices until the end of April for all club customers.' }],
+    look: { i: 2, keep: ['Our ', ' catalogue lists ', ' garden tools at reduced prices until the end of April for all club ', '.'] },
+  },
+  A14: {
+    file: 'site-visit.docx',
+    prompt: (f) => `In ${f}, change the date in the line about the inspection to 5 May.`,
+    body: [H('Site Visit'), t('The work on the roof is finished.'), P(T('The inspection is booked for '), DATE_PICKER, T(' in the morning.')), t('Please have the site keys ready.')],
   },
 };
 

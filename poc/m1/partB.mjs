@@ -1,5 +1,7 @@
 // The hostile client, no AI. node poc/m1/partB.mjs    (M1_BASE: where stores and files are made)
-import { spawn } from 'node:child_process';
+// Each item runs in its own process, with its own temp folder and stores, several at once. The items that depend on timing
+// (`alone`) run one at a time after all others. node poc/m1/partB.mjs <item number> runs one item.
+import { spawn, execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +12,7 @@ import { soundTags } from '../../src/docx.js';
 import { entryData, readZip } from '../../src/zip.js';
 import { docXml, texts, sha, makeZip } from '../../test/helpers.js';
 import { docx, P } from './cases.mjs';
+import { pool } from './pool.mjs';
 import { T } from '../../test/helpers.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -90,8 +93,10 @@ async function after(s, b, { changed = false, problems = null } = {}) {
   else if (fs.existsSync(path.join(b.home, `${b.file}.jsonl`))) assert.deepEqual(v.problems, [], 'verify');
 }
 
-const results = [];
-async function item(label, fn, limit = 30_000, note = '') {
+const items = [];
+/** `alone`: the result depends on timing, so nothing else of part B runs beside it. */
+const item = (label, fn, limit = 30_000, note = '', alone = false) => items.push({ label, fn, limit, note, alone });
+async function run({ label, fn, limit, note }) {
   let timer;
   let out;
   try {
@@ -100,7 +105,6 @@ async function item(label, fn, limit = 30_000, note = '') {
   } catch (e) { out = { ok: false, seen: e.message.replaceAll(root, '<tmp>').split('\n').slice(0, 3).join(' ') }; }
   clearTimeout(timer);
   for (const c of running) c.kill('SIGKILL'); // only servers started here
-  results.push(out);
   console.log(`${out.ok ? 'PASS' : 'FAIL'}  ${label}: ${out.seen}${note}`);
 }
 
@@ -118,12 +122,12 @@ const simple = (name, fn, { buf, fileName, open = true, whole = true, ...expect 
 };
 const replace = (chunk, text) => ({ op: 'replace', chunk, text });
 
-await item('broken JSON', simple('json', async ({ s }) => {
+item('broken JSON', simple('json', async ({ s }) => {
   const m = await s.raw('{"jsonrpc":"2.0","id":1,"method":');
   assert.equal(m.error?.code, -32700);
   return `rpc ${m.error.code} "${m.error.message}"`;
 }));
-await item('a call before initialize', async () => {
+item('a call before initialize', async () => {
   const b = box('early');
   const s = server(b.home);
   const r = await s.call('open', { file: b.file });
@@ -133,10 +137,10 @@ await item('a call before initialize', async () => {
   assert.equal(r.died, undefined);
   return `answered, not refused: ${short(r)}`;
 });
-await item('unknown tool', simple('tool', async ({ s, file }) => refused(await s.call('destroy', { file }), /unknown tool/)));
-await item('missing argument', simple('missing', async ({ s, file }) => refused(await s.call('find', { file }), /missing "text"/)));
-await item('extra argument', simple('extra', async ({ s, file, ids }) => `${refused(await s.call('open', { file, actor: 'bob' }), /unknown argument "actor"/)}; in an edit: ${refused(await s.call('edit', { file, edits: [{ ...replace(ids[0], 'x'), actor: 'bob' }] }), /unknown argument/)}`));
-await item('wrongly typed arguments', simple('typed', async ({ s, file, ids }) => [
+item('unknown tool', simple('tool', async ({ s, file }) => refused(await s.call('destroy', { file }), /unknown tool/)));
+item('missing argument', simple('missing', async ({ s, file }) => refused(await s.call('find', { file }), /missing "text"/)));
+item('extra argument', simple('extra', async ({ s, file, ids }) => `${refused(await s.call('open', { file, actor: 'bob' }), /unknown argument "actor"/)}; in an edit: ${refused(await s.call('edit', { file, edits: [{ ...replace(ids[0], 'x'), actor: 'bob' }] }), /unknown argument/)}`));
+item('wrongly typed arguments', simple('typed', async ({ s, file, ids }) => [
   refused(await s.call('open', { file: 7 }), /must be a string/),
   refused(await s.call('edit', { file, edits: 'all' }), /must be a array/),
   refused(await s.call('edit', { file, edits: [replace(ids[0], 9)] }), /must be a string/),
@@ -144,27 +148,27 @@ await item('wrongly typed arguments', simple('typed', async ({ s, file, ids }) =
   refused(await s.call('read', { file, from: '1' }), /whole number/),
   refused(await s.call('edit', null), /missing "file"|arguments must be/),
 ].join(' | ')));
-await item('relative path', simple('relative', async ({ s }) => refused(await s.call('open', { file: 'doc.docx' }), /must be absolute/)));
-await item('missing file', simple('nofile', async ({ s, b }) => refused(await s.call('open', { file: path.join(b.dir, 'nope.docx') }), /ENOENT|no such file/)));
-await item('a folder', simple('folder', async ({ s, b }) => refused(await s.call('open', { file: b.dir }), /not a regular file/)));
-await item('a file that is not a docx', simple('notdocx', async ({ s, file }) => refused(await s.call('open', { file }), /zip/i), { buf: Buffer.from('just some text, not a zip file at all'), open: false, whole: false }));
-await item('a zip that is not a docx', simple('otherzip', async ({ s, file }) => refused(await s.call('open', { file }), /not a docx/), { buf: makeZip([{ name: 'hello.txt', data: Buffer.from('hi') }]), open: false, whole: false }));
-await item('a macro file', simple('macro', async ({ s, file, ids }) => refused(await s.call('edit', { file, edits: [replace(ids[0], 'x')] }), /macro-enabled/), { fileName: 'doc.docm' }));
-await item('a path into the store', simple('store', async ({ s, b }) => [
+item('relative path', simple('relative', async ({ s }) => refused(await s.call('open', { file: 'doc.docx' }), /must be absolute/)));
+item('missing file', simple('nofile', async ({ s, b }) => refused(await s.call('open', { file: path.join(b.dir, 'nope.docx') }), /ENOENT|no such file/)));
+item('a folder', simple('folder', async ({ s, b }) => refused(await s.call('open', { file: b.dir }), /not a regular file/)));
+item('a file that is not a docx', simple('notdocx', async ({ s, file }) => refused(await s.call('open', { file }), /zip/i), { buf: Buffer.from('just some text, not a zip file at all'), open: false, whole: false }));
+item('a zip that is not a docx', simple('otherzip', async ({ s, file }) => refused(await s.call('open', { file }), /not a docx/), { buf: makeZip([{ name: 'hello.txt', data: Buffer.from('hi') }]), open: false, whole: false }));
+item('a macro file', simple('macro', async ({ s, file, ids }) => refused(await s.call('edit', { file, edits: [replace(ids[0], 'x')] }), /macro-enabled/), { fileName: 'doc.docm' }));
+item('a path into the store', simple('store', async ({ s, b }) => [
   refused(await s.call('open', { file: path.join(b.home, 'key') }), /inside the bareoffice store/),
   refused(await s.call('history', { file: path.join(b.home, `${b.file}.jsonl`) }), /inside the bareoffice store/),
 ].join(' | ')));
-await item('a link into the store', simple('link', async ({ s, b }) => {
+item('a link into the store', simple('link', async ({ s, b }) => {
   const link = path.join(b.dir, 'link.docx');
   fs.symlinkSync(path.join(b.home, `${b.file}.jsonl`), link);
   return `${refused(await s.call('open', { file: link }), /inside the bareoffice store/)} | ${refused(await s.call('verify', { file: link }), /inside the bareoffice store/)}`;
 }));
-await item('unknown chunk ID', simple('chunk', async ({ s, file, ids }) => [
+item('unknown chunk ID', simple('chunk', async ({ s, file, ids }) => [
   refused(await s.call('edit', { file, edits: [replace('nosuchid', 'x')] }), /no such chunk: nosuchid/),
   refused(await s.call('cite', { file, chunk: 'nosuchid', quote: 'Alpha' }), /no such chunk/),
   `history: ${short(await s.call('history', { file, chunk: 'nosuchid' }))}`,
 ].join(' | ')));
-await item('empty text', simple('empty', async ({ s, file, ids }) => {
+item('empty text', simple('empty', async ({ s, file, ids }) => {
   const seen = [
     refused(await s.call('find', { file, text: '' }), /non-empty/),
     refused(await s.call('cite', { file, chunk: ids[0], quote: '' }), /non-empty/),
@@ -175,7 +179,7 @@ await item('empty text', simple('empty', async ({ s, file, ids }) => {
   assert.deepEqual(texts(file), [LINES[0], '', LINES[2]]);
   return [...seen, `replace with "": ${short(r)}`].join(' | ');
 }, { changed: true }));
-await item('1 MB of text', simple('big', async ({ s, file, ids }) => {
+item('1 MB of text', simple('big', async ({ s, file, ids }) => {
   const big = 'word '.repeat(209716);
   const r = await s.call('edit', { file, edits: [replace(ids[1], big)] });
   assert.equal(r.died, undefined);
@@ -184,7 +188,7 @@ await item('1 MB of text', simple('big', async ({ s, file, ids }) => {
   const f = await s.call('find', { file, text: big });
   return `edit ${short(r)} | read first page ${page.text.length} chars, ok=${!page.error} | find ${short(f)}`;
 }, { changed: true }));
-await item('a list of edits with one bad one', simple('list', async ({ s, b, file, ids }) => {
+item('a list of edits with one bad one', simple('list', async ({ s, b, file, ids }) => {
   const ledger = path.join(b.home, `${b.file}.jsonl`);
   const log = fs.readFileSync(ledger, 'utf8');
   const seen = refused(await s.call('edit', { file, edits: [replace(ids[0], 'new a'), replace(ids[1], 'new b'), replace('nosuchid', 'x'), { op: 'delete', chunk: ids[2] }, { op: 'insertAfter', chunk: ids[0], text: 'z' }] }), /nothing was changed. Edit 3 of 5/);
@@ -193,7 +197,7 @@ await item('a list of edits with one bad one', simple('list', async ({ s, b, fil
   assert.equal(fs.readFileSync(ledger, 'utf8'), log, 'the ledger changed');
   return `${seen}; ledger untouched | ${late}`;
 }));
-await item('two servers editing one file at once', async () => {
+item('two servers editing one file at once', async () => {
   const b = box('two');
   b.whole = true;
   const s = [await server(b.home).start(), await server(b.home).start()];
@@ -243,7 +247,7 @@ async function aftermath(b, was) {
   await s.stop();
   return { gap, v1, lastOps };
 }
-await item('server killed between the ledger line and the file write', async () => {
+item('server killed between the ledger line and the file write', async () => {
   const b = box('kill');
   const s = await server(b.home, path.join(here, 'killhook.mjs'), { M1_KILL_AT: b.file }).start();
   const ids = await s.ids(b.file);
@@ -255,7 +259,7 @@ await item('server killed between the ledger line and the file write', async () 
   assert.ok(a.gap, 'the kill did not land in the gap');
   return `died ${r.died}; ledger's last line logs the edit, file still old, temp file left=${tmp}; verify before reopen: ${JSON.stringify(a.v1.problems)}; after reopen ok, last lines ${a.lastOps}`;
 });
-await item('server killed from outside at random moments during edits', async () => {
+item('server killed from outside at random moments during edits', async () => {
   const where = { 'before the ledger line or after the write': 0, 'between ledger line and write': 0 };
   const tries = 40;
   const one = async (k) => {
@@ -277,8 +281,8 @@ await item('server killed from outside at random moments during edits', async ()
     clearTimeout(timer);
   }
   return `${tries} kills, all recovered; ${JSON.stringify(where)}`;
-}, 600_000);
-await item('a slow file while a second request waits', async () => {
+}, 600_000, '', true);
+item('a slow file while a second request waits', async () => {
   const b = box('slow');
   const slow = path.join(b.dir, 'slow.docx');
   fs.writeFileSync(slow, docx(`<w:p>${'<w:tab '.repeat(10_000)}></w:p>`));
@@ -292,6 +296,27 @@ await item('a slow file while a second request waits', async () => {
   await s.stop();
   assert.ok(ms < 2000, note);
   return note;
-}, 300_000, '  [expected to fail until build step 4]');
+}, 300_000, '  [expected to fail until build step 4]', true);
 
-console.log(`${results.filter((r) => r.ok).length} pass, ${results.filter((r) => !r.ok).length} fail`);
+if (process.argv[2] !== undefined) {
+  await run(items[Number(process.argv[2])]);
+  process.exit(0); // an item that hit its hard limit may still hold handles
+}
+
+/** One item in its own process; its one PASS or FAIL line. */
+const inProcess = (it) => new Promise((done) => {
+  const k = items.indexOf(it);
+  execFile(process.execPath, [fileURLToPath(import.meta.url), String(k)], { env: { ...process.env, M1_BASE: BASE }, timeout: it.limit + 30_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+    const line = stdout.split('\n').find((l) => /^(PASS|FAIL) {2}/.test(l));
+    done(line ?? `FAIL  ${it.label}: the item's process gave no result (${err?.signal ?? err?.code ?? 'exit 0'}) ${stderr.slice(-300).replaceAll('\n', ' ')}`);
+  });
+});
+const started = Date.now();
+const lines = new Array(items.length);
+const together = items.filter((it) => !it.alone);
+(await pool(together, Math.max(2, os.availableParallelism() - 2), inProcess)).forEach((l, k) => { lines[items.indexOf(together[k])] = l; });
+for (const it of items.filter((x) => x.alone)) lines[items.indexOf(it)] = await inProcess(it);
+console.log(lines.join('\n'));
+const passed = lines.filter((l) => l.startsWith('PASS')).length;
+console.log(`${passed} pass, ${lines.length - passed} fail`);
+console.log(`wall time ${((Date.now() - started) / 1000).toFixed(1)} s`);
