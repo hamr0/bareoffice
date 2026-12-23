@@ -446,6 +446,6 @@ test('D30: a stray or unclosed mc tag does not mark or break its paragraph or a 
     assert.deepEqual(paragraphs(replaceText(xml, ps[1], 'c')).map((p) => p.text), ['old', 'c'], label);
     const { file } = sandbox(miniDocx(body));
     const doc = bo.open(file, A);
-    refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[1].id, text: 'c' }, A), /already has unbalanced tags/);
+    refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[1].id, text: 'c' }, A), /already has broken tags/);
   }
 });

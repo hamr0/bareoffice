@@ -157,8 +157,8 @@ test('insert next to a paragraph whose <w:pPr> never closes copies no properties
   }
 });
 
-// The safety net: nesting only, not XML validation.
-const WELL_NESTED = [
+// The safety net: tags and attribute names only, not XML validation.
+const SOUND = [
   ['a comment holding tags', '<a><!-- </b> <c> --></a>'],
   ['CDATA holding tags', '<a><![CDATA[</b> <c> ]] ]]></a>'],
   ['a processing instruction', '<?xml version="1.0" encoding="UTF-8"?><?pi </b> > ?><a/>'],
@@ -168,8 +168,12 @@ const WELL_NESTED = [
   ['> and < inside quoted attribute values', `<a x="1>2" y='</a>' z="'"><b q='"/>'></b></a>`],
   ['any namespace prefix', '<w:a><mc:b><w14:c-d.e></w14:c-d.e></mc:b ></w:a\n>'],
   ['text with > in it', '<a>1 > 0</a>'],
+  ['attribute values that look like attributes', `<a x="x='1' x='2'" y='x="3"' z="a=b" w=">"/>`],
+  ['one local name under two prefixes, or in two cases', '<a xmlns:p="u" xmlns:q="u" p:n="1" q:n="2" n="3" N="4"/>'],
+  ['the same names on different tags', '<a x="1"><b x="1"/><b x="1"></b></a>'],
+  ['space around = and before the end', `<a x = "1"\n\ty\r=\n'2' ></a >`],
 ];
-const BADLY_NESTED = [
+const UNSOUND = [
   ['mismatched close tags', '<a><b></a></b>'],
   ['another prefix on the close tag', '<w:a></a>'],
   ['an unclosed tag', '<a><b></b>'],
@@ -181,10 +185,45 @@ const BADLY_NESTED = [
   ['a processing instruction with no end', '<a></a><?pi'],
   ['a doctype with no end', '<!DOCTYPE a ['],
   ['a bare <', '<a> 1 < 2 </a>'],
+  ['an attribute twice, double quotes', '<a x="1" x="2"></a>'],
+  ['an attribute twice, mixed quotes', `<a x='1' y="2" x="1"/>`],
+  ['a prefixed attribute twice', `<a><w:t xml:space="preserve" xml:space = 'preserve'>a</w:t></a>`],
+  ['attributes with no space between', '<a x="1"y="2"/>'],
+  ['an unquoted value', '<a x=1/>'],
+  ['a name with no value', '<a x></a>'],
+  ['a quoted string with no name', '<a "1"></a>'],
+  ['an attribute on a close tag', '<a></a x="1">'],
+  ['a close tag that is also self-closed', '<a></a/>'],
+  ['a space inside />', '<a / >'],
 ];
-test('nests: accepts every construct that may hold angle brackets', () => {
-  for (const [name, xml] of WELL_NESTED) assert.equal(docx.nests(xml), true, name);
+test('soundTags: accepts every construct that may hold angle brackets or look like a repeated attribute', () => {
+  for (const [name, xml] of SOUND) assert.equal(docx.soundTags(xml), true, name);
 });
-test('nests: refuses mismatched, unclosed, extra and broken tags', () => {
-  for (const [name, xml] of BADLY_NESTED) assert.equal(docx.nests(xml), false, name);
+test('soundTags: refuses mismatched, unclosed, extra and broken tags, and broken or repeated attributes', () => {
+  for (const [name, xml] of UNSOUND) assert.equal(docx.soundTags(xml), false, name);
+});
+
+// An edit that leaves a space at the edge of a run: the <w:t> ends with exactly one xml:space, saying preserve.
+const SPACE = [
+  ['', ' xml:space="preserve"'],
+  [' xml:space="preserve"'], [" xml:space='preserve'"], [' xml:space = "preserve"'], [" xml:space\n=\t'preserve'"],
+  [' xml:space="default"', ' xml:space="preserve"'], [" xml:space='default'", ' xml:space="preserve"'],
+  [' xml:space = "default"', ' xml:space = "preserve"'], [' xml:space=""', ' xml:space="preserve"'],
+  [' a:space="preserve"', ' xml:space="preserve" a:space="preserve"'],
+  [` a="xml:space='default'"`, ` xml:space="preserve" a="xml:space='default'"`],
+  [` a='xml:space="preserve"' xml:space='default'`, ` a='xml:space="preserve"' xml:space="preserve"`],
+];
+test('replace: a <w:t> that needs xml:space ends with exactly one, saying preserve', () => {
+  const body = (attrs, text) => `<w:p><w:r><w:t${attrs}>${text}</w:t></w:r></w:p>`;
+  for (const [before, after = before] of SPACE) {
+    const { file } = sandbox(miniDocx(body(before, 'old')));
+    const doc = bo.open(file, A);
+    bo.edit(doc, { op: 'replace', chunk: doc.ids[0].id, text: 'new ' }, A);
+    assert.equal(docXml(file), bodyXml(body(after, 'new ')), before);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] }, before);
+  }
+});
+test('replace: a <w:t> that needs no xml:space keeps its tag as written', () => {
+  const xml = bodyXml(`<w:p><w:r><w:t xml:space='default'>old</w:t></w:r></w:p>`);
+  assert.equal(docx.replaceText(xml, docx.paragraphs(xml)[0], 'new'), xml.replace('>old<', '>new<'));
 });

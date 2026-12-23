@@ -11,7 +11,7 @@ import {
   A, sha, sandbox, docXml, logPath, logLines, fixture, refused, idOf, makeZip, bodyXml, miniDocx, good, patchCentral,
 } from './helpers.js';
 const { paragraphs, replaceText, loadDocx, insertAfter } = docx;
-const nests = (xml) => docx.nests(xml); // looked up per call, so one missing export fails only its own tests
+const soundTags = (xml) => docx.soundTags(xml); // looked up per call, so one missing export fails only its own tests
 const tinyDocx = (extra = {}) => miniDocx('<w:p><w:r><w:t>hello</w:t></w:r></w:p>', extra);
 
 // ---------------------------------------------------------------- 4a. stale file
@@ -329,26 +329,57 @@ test('refuse: delete of the only paragraph in a text box, file and ledger unchan
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
-// ---------------------------------------------------------------- 8. the nesting safety net (D31)
+// ---------------------------------------------------------------- 8. the tag safety net (D31)
 test('refuse: an edit whose result is not well nested, though its paragraphs still match, changes nothing', () => {
   // the reader counts the tags inside these comments, so deleting the first paragraph cuts through them
   const { file } = sandbox(miniDocx('<w:p><!-- </w:p> --><w:r><w:t>a</w:t></w:r><!-- <w:p> --></w:p>'));
   const doc = bo.open(file, A);
-  refused(file, () => bo.edit(doc, { op: 'delete', chunk: doc.ids[0].id }, A), /edit would break the XML nesting of word\/document\.xml/);
+  refused(file, () => bo.edit(doc, { op: 'delete', chunk: doc.ids[0].id }, A), /edit would break the XML tags of word\/document\.xml/);
 });
 
-test('refuse: every edit of a document.xml that is already unbalanced, file and ledger unchanged', () => {
-  const { file } = sandbox(miniDocx('<w:p><w:r><w:t>a</w:t></w:p><w:p><w:r><w:t>b</w:t></w:r></w:p>'));
+const FOUR_OPS = [{ op: 'replace', text: 'x' }, { op: 'insertAfter', text: 'x' }, { op: 'insertBefore', text: 'x' }, { op: 'delete' }];
+const ALREADY_BROKEN = {
+  'unbalanced tags': '<w:p><w:r><w:t>a</w:t></w:p><w:p><w:r><w:t>b</w:t></w:r></w:p>',
+  'an attribute written twice, beside the edited paragraph': '<w:p w:rsidR="1" w:rsidR="2"><w:r><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t></w:r></w:p>',
+  // inserts copy it and delete removes it, so the result alone would not show it
+  'an attribute written twice, in the edited paragraph': '<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p><w:pPr><w:jc w:val="left" w:val=\'right\'/></w:pPr><w:r><w:t>b</w:t></w:r></w:p>',
+  'two xml:space on the edited <w:t>': '<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t xml:space="default" xml:space="preserve">b</w:t></w:r></w:p>',
+  'an unquoted value on the edited <w:t>': '<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t lang=en xml:space="default">b</w:t></w:r></w:p>',
+};
+for (const [name, body] of Object.entries(ALREADY_BROKEN)) {
+  test(`refuse: every edit of a document.xml that already has ${name}, file and ledger unchanged`, () => {
+    const { file } = sandbox(miniDocx(body));
+    const doc = bo.open(file, A);
+    const id = doc.ids[1].id;
+    for (const op of FOUR_OPS) {
+      refused(file, () => bo.edit(doc, { ...op, text: op.text && 'x ', chunk: id }, A), /word\/document\.xml already has broken tags: edit refused/);
+    }
+    // reading it is as before
+    assert.equal(bo.find(doc, 'b').length, 1);
+    bo.cite(doc, id, 'b', A);
+    assert.equal(bo.history(file).length, 2);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  });
+}
+
+test('an edit is accepted beside tags whose attributes only look repeated', () => {
+  const odd = '<w14:a x="y=1" y=">" z=\'say "x"\' q="x=\'1\' x=\'2\'" w:val="1" w14:val="2" X="3"\n\t n = \'4\' />';
+  const { file } = sandbox(miniDocx(`${odd}<w:p><w:r><w:t>a</w:t></w:r></w:p>`));
   const doc = bo.open(file, A);
-  const id = doc.ids[1].id;
-  for (const op of [{ op: 'replace', text: 'x' }, { op: 'insertAfter', text: 'x' }, { op: 'insertBefore', text: 'x' }, { op: 'delete' }]) {
-    refused(file, () => bo.edit(doc, { ...op, chunk: id }, A), /word\/document\.xml already has unbalanced tags: edit refused/);
-  }
-  // reading it is as before
-  assert.equal(bo.find(doc, 'b').length, 1);
-  bo.cite(doc, id, 'b', A);
-  assert.equal(bo.history(file).length, 2);
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[0].id, text: 'b ' }, A);
+  assert.ok(docXml(file).includes(odd));
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+// one tag with very many attributes, sound and with the last name repeated
+test('refuse: hostile markup, one tag with very many attributes, is checked in linear time', () => {
+  const many = Array.from({ length: 10 * N }, (_, i) => ` x${i}="1"`).join('');
+  for (const [xml, sound] of [[`<a${many}/>`, true], [`<a${many} x0="2"/>`, false], [`<a${many}${rep(' ', 10 * N)}y/>`, false]]) {
+    let got;
+    const ms = cpuMs(() => { got = soundTags(xml); });
+    assert.equal(got, sound);
+    assert.ok(ms < BUDGET_MS, `took ${ms.toFixed(0)} ms CPU`);
+  }
 });
 
 test('an edit is accepted beside comments, CDATA, instructions and > in attribute values', () => {
@@ -372,7 +403,7 @@ const HOSTILE_MARKUP = {
 };
 for (const [name, xml] of Object.entries(HOSTILE_MARKUP)) {
   test(`refuse: hostile markup, ${name}, is checked in linear time`, () => {
-    const ms = cpuMs(() => nests(xml));
+    const ms = cpuMs(() => soundTags(xml));
     assert.ok(ms < BUDGET_MS, `took ${ms.toFixed(0)} ms CPU`);
   });
 }

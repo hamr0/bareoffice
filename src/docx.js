@@ -26,6 +26,9 @@ const PPR = /\s*<w:pPr>/y;
 // One element tag: the name, then anything up to the `>`; a `>` inside a quoted value does not end it.
 // The lookahead keeps the name from being split, so a tag with no end fails in linear time.
 const ELEMENT = /<(\/?)([^\s<>\/!?"'=]+)(?=[\s\/>])[^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*>/y;
+// One attribute, name="value". Sticky, one after the other: what a quoted value holds is never read as an attribute.
+const ATTR = /\s+([^\s<>\/"'=]+)\s*=\s*(?:"[^"]*"|'[^']*')/y;
+const TAG_END = /\s*\/?>/y;
 // A doctype: quoted strings and an [internal subset], which has quoted strings, comments and instructions of its own. Each part has one way to match.
 const DOCTYPE = /<!DOCTYPE[^[>"']*(?:(?:"[^"]*"|'[^']*'|\[[^\]"'<]*(?:(?:"[^"]*"|'[^']*'|<!--[^-]*(?:-(?!->)[^-]*)*-->|<\?[^?]*(?:\?(?!>)[^?]*)*\?>|<(?!!--|\?))[^\]"'<]*)*\])[^[>"']*)*>/y;
 // What an inserted paragraph must not copy from its neighbour: a section break, and tracked-change records.
@@ -63,14 +66,32 @@ function* tags(xml, from = 0) {
 }
 
 /**
- * Do the tags of `xml` pair up and nest properly? Nesting only: this is not an XML validator.
+ * Do the tags of `xml` pair up and nest, with every attribute written name="value" and none twice on one tag?
+ * Names are compared as written (no namespaces). Tags and attributes only: this is not an XML validator.
  * @param {string} xml
  */
-export function nests(xml) {
+export function soundTags(xml) {
   /** @type {string[]} */ const open = [];
   try {
     for (const t of tags(xml)) {
-      if (t.close) { if (open.pop() !== t.name) return false; } else if (!t.empty) open.push(t.name);
+      if (t.close) { if (t.empty || open.pop() !== t.name) return false; } else if (!t.empty) open.push(t.name);
+      let at = t.start + (t.close ? 2 : 1) + t.name.length;
+      if (xml[at] === '>') continue; // most tags: no attributes
+      let first = '';
+      /** @type {Set<string>|null} */ let seen = null; // made for a second attribute only
+      ATTR.lastIndex = at;
+      for (let m = ATTR.exec(xml); m; m = ATTR.exec(xml)) {
+        if (t.close) return false;
+        if (!first) first = m[1];
+        else {
+          seen ??= new Set([first]);
+          if (seen.has(m[1])) return false;
+          seen.add(m[1]);
+        }
+        at = ATTR.lastIndex;
+      }
+      TAG_END.lastIndex = at;
+      if (!TAG_END.test(xml) || TAG_END.lastIndex !== t.end) return false; // something that is not an attribute
     }
   } catch {
     return false;
@@ -258,6 +279,21 @@ export function checkText(text) {
 }
 
 /**
+ * `tag` (a <w:t> opening tag) with one xml:space that says preserve. A correct one stays as written.
+ * @param {string} tag
+ */
+function keepSpaces(tag) {
+  ATTR.lastIndex = '<w:t'.length;
+  for (let m = ATTR.exec(tag); m; m = ATTR.exec(tag)) {
+    if (m[1] !== 'xml:space') continue;
+    const value = m[0].search(/["']/); // the name holds no quote, so this is where the value starts
+    if (m[0].slice(value + 1, -1) === 'preserve') return tag;
+    return `${tag.slice(0, m.index + value)}"preserve"${tag.slice(ATTR.lastIndex)}`;
+  }
+  return tag.replace(/^<w:t/, '<w:t xml:space="preserve"');
+}
+
+/**
  * Replace a paragraph's text in place. Only the changed middle (old text minus the common prefix and suffix)
  * moves: it lands in the run where the change starts, so unchanged characters keep their run, their formatting
  * and their original XML spelling.
@@ -303,9 +339,8 @@ export function replaceText(xml, p, next) {
     const inner = raw.slice(0, rawIndex(raw, keepL)) + (s === anchor ? encode(repl) : '') + raw.slice(rawIndex(raw, s.text.length - keepR));
     out = out.slice(0, s.innerStart) + inner + out.slice(s.innerEnd);
     const text = decode(inner);
-    const tag = out.slice(s.tagStart, s.innerStart);
-    if (/^\s|\s$/.test(text) && !/xml:space="preserve"/.test(tag)) {
-      out = `${out.slice(0, s.tagStart)}${tag.replace(/^<w:t/, '<w:t xml:space="preserve"')}${out.slice(s.innerStart)}`;
+    if (/^\s|\s$/.test(text)) {
+      out = `${out.slice(0, s.tagStart)}${keepSpaces(out.slice(s.tagStart, s.innerStart))}${out.slice(s.innerStart)}`;
     }
   }
   return out;
