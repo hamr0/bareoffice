@@ -219,11 +219,12 @@ test('refuse: text box host, tabs-only paragraph, tab/newline in new text; and t
   // nested text box
   refused(file, rep(host, 'Replacement for the host.'), /paragraph holds a text box: edit refused/);
   refused(file, () => bo.edit(doc, { op: 'delete', chunk: host }, A), /edit would not apply cleanly: refused/);
-  // tabs-only paragraph (regression for the earlier bug): both ways in are refused
+  // tabs-only paragraph (regression for the earlier bug): the tab cannot go; words may be written beside it
   refused(file, rep(tabsOnly, 'abc'), /edit removes a tab or line break/);
-  refused(file, rep(tabsOnly, '\tabc'), /paragraph holds only tabs or line breaks: edit refused/);
-  refused(file, rep(tabsOnly, 'abc\t'), /paragraph holds only tabs or line breaks: edit refused/);
   refused(file, rep(tabsOnly, '\t'), /edit changes nothing/);
+  rep(tabsOnly, '\tabc')();
+  rep(tabsOnly, 'xyz\tabc')();
+  assert.ok(paragraphs(docXml(file)).some((p) => p.text === 'xyz\tabc'));
   // new text may not carry a tab or newline
   refused(file, rep(intro, 'Intro\twith a tab'), /new text has a tab or line break/);
   refused(file, rep(intro, 'Intro\nwith a newline'), /new text has a tab or line break/);
@@ -671,13 +672,14 @@ for (const [name, mark] of Object.entries(MARKS)) {
   test(`replace: ${name} is never crossed; each side is editable and the new words stay on their side`, () => {
     const inner = `${T('cat')}${mark}${T(' sat')}`;
     assert.equal(paragraphs(bodyXml(P(inner)))[0].text, 'cat sat');
-    for (const next of ['dog stood', 'ca-sat', 'cats sat']) assert.throws(() => inP(inner, next), MARK, next); // the last: inserted at the mark
+    for (const next of ['dogstood', 'ca-sat', 'cats sat']) assert.throws(() => inP(inner, next), MARK, next); // the last: inserted at the mark
     const same = (next, left, right) => assert.equal(inP(inner, next), bodyXml(P(`${T(left)}${mark}${T(right)}`)), next);
     same('dog sat', 'dog', ' sat'); // ends at the mark
     same('ca sat', 'ca', ' sat'); // removed up to the mark
     same('cat-sat', 'cat', '-sat'); // starts at the mark
     same('catsat', 'cat', 'sat');
     same('cat ran', 'cat', ' ran');
+    same('dog stood', 'dog', ' stood'); // two changes, one on each side
     // plain text on one side only: an insertion at the mark goes to that side
     assert.equal(inP(`${mark}${T('sat')}`, 'a sat'), bodyXml(P(`${mark}${T('a sat')}`)));
     assert.equal(inP(`${T('cat')}${mark}`, 'cats'), bodyXml(P(`${T('cats')}${mark}`)));
@@ -687,7 +689,8 @@ for (const [name, mark] of Object.entries(MARKS)) {
 test('replace: a mark between two <w:t> of one run is a mark too', () => {
   const inner = '<w:r><w:t>cat</w:t><w:footnoteReference w:id="2"/><w:t> sat</w:t></w:r>';
   assert.throws(() => inP(inner, 'cats sat'), MARK);
-  assert.throws(() => inP(inner, 'dog stood'), MARK);
+  assert.throws(() => inP(inner, 'dogstood'), MARK);
+  assert.equal(paragraphs(inP(inner, 'dog stood'))[0].text, 'dog stood');
   assert.equal(inP(inner, 'cat ran'), bodyXml(P(inner.replace('<w:t> sat', '<w:t xml:space="preserve"> ran'))));
 });
 
@@ -716,20 +719,19 @@ test('refuse: a form line of check boxes keeps each box beside its own words', (
   const doc = bo.open(file, A);
   const [form, note] = doc.ids.map((x) => x.id);
   const rep = (chunk, text) => () => bo.edit(doc, { op: 'replace', chunk, text }, A);
-  refused(file, rep(form, ' Agree  Disagree'), MARK);
-  refused(file, rep(note, 'dog stood'), MARK);
+  refused(file, rep(form, ' AgreeDisagree'), MARK);
+  refused(file, rep(note, 'dogstood'), MARK);
   refused(file, rep(note, 'cats sat'), MARK);
-  rep(form, ' Agree  No')();
-  rep(form, ' Agree  Disagree')();
-  rep(note, 'dog sat')();
-  assert.equal(docXml(file), bodyXml(`${P(`${CHECKBOX}${T(' Agree ')}${CHECKBOX}${T(' Disagree')}`)}${P(`${T('dog')}${FOOTNOTE}${T(' sat')}`)}`));
+  rep(form, ' Agree  Disagree')(); // both words at once: two changes
+  rep(note, 'dog stood')();
+  assert.equal(docXml(file), bodyXml(`${P(`${CHECKBOX}${T(' Agree ')}${CHECKBOX}${T(' Disagree')}`)}${P(`${T('dog')}${FOOTNOTE}${T(' stood')}`)}`));
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
 // ---------------------------------------------------------------- 12. a non-breaking hyphen is read as "-"
 const NBH = inRun('<w:noBreakHyphen/>');
 
-test('a non-breaking hyphen is read as "-", stays where it is, and cannot be removed or moved', () => {
+test('a non-breaking hyphen is read as "-", stays where it is, and cannot be removed', () => {
   const inner = `${T('the co')}${NBH}${T('op shop')}`;
   const { file } = sandbox(miniDocx(P(inner)));
   const doc = bo.open(file, A);
@@ -739,17 +741,20 @@ test('a non-breaking hyphen is read as "-", stays where it is, and cannot be rem
   assert.equal(bo.find(doc, 'co-op')[0].chunk, id);
   assert.deepEqual(bo.find(doc, 'coop'), []);
   refused(file, rep('the co-op shop'), /edit changes nothing/);
-  for (const text of ['the coop shop', 'the co op shop', 'co-op the shop']) refused(file, rep(text), /removes a tab or line break \(or a non-breaking hyphen\)/);
+  for (const text of ['the coop shop', 'the co op shop']) refused(file, rep(text), /removes a tab or line break \(or a non-breaking hyphen\)/);
   rep('our co-op shop')();
   rep('our co-op store')();
   assert.equal(docXml(file), bodyXml(P(`${T('our co')}${NBH}${T('op store')}`)));
+  rep('co-op our store')(); // the words around it move, the hyphen element does not
+  assert.equal(docXml(file), bodyXml(P(`${T('co')}${NBH}${T('op our store')}`)));
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
-test('a non-breaking hyphen is ignored in <w:pPr> and in moved-away text, and a paragraph of only hyphens takes no words', () => {
+test('a non-breaking hyphen is ignored in <w:pPr> and in moved-away text, and a paragraph of only hyphens takes words beside one', () => {
   const xml = bodyXml(`<w:p><w:pPr><w:noBreakHyphen/></w:pPr>${T('a')}<w:moveFrom w:id="1">${NBH}</w:moveFrom><w:r><w:noBreakHyphen /></w:r></w:p>${P(NBH)}`);
   const ps = paragraphs(xml);
   assert.deepEqual(ps.map((p) => p.text), ['a-', '-']);
   const only = bodyXml(P(NBH)); // no tracked change here: those refuse every edit
-  assert.throws(() => replaceText(only, paragraphs(only)[0], '-x'), /paragraph holds only tabs or line breaks: edit refused \(non-breaking hyphens count too\)/);
+  const xAfter = '<w:r><w:noBreakHyphen/><w:t xml:space="preserve">x</w:t></w:r>';
+  assert.equal(replaceText(only, paragraphs(only)[0], '-x'), bodyXml(P(xAfter)));
 });

@@ -5,6 +5,7 @@
 // (numeric entities such as &#8212; included) is kept byte for byte.
 import { readZip, entryData } from './zip.js';
 import { sha } from './merkle.js';
+import { lcs } from './chunks.js';
 
 export const DOC_XML = 'word/document.xml';
 
@@ -117,7 +118,7 @@ export function soundTags(xml) {
  * @param {string} xml
  * @param {Para} p
  * @returns {{plain: Set<number>, marks: number[], before: boolean, after: boolean, cut: boolean}} plain: tagStart of every <w:t> of `p` that
- * replace may change. marks: the offsets in the text of `p`, in order, where something that is not text sits. before / after: the point right before / after `p` is inside a field or a special content control.
+ * replace may change, and of every tab, line break and non-breaking hyphen that sits in a run where replace may add a <w:t>. marks: the offsets in the text of `p`, in order, where something that is not text sits. before / after: the point right before / after `p` is inside a field or a special content control.
  * cut: deleting `p` would take only part of one.
  */
 function survey(xml, p) {
@@ -151,7 +152,7 @@ function survey(xml, p) {
         if (type === 'begin') field += 1;
         else if (type === 'end' && field) field -= 1;
         else if ((type !== 'separate' || !field) && own) { stray = true; plain.clear(); } // what came before may be a field result
-      } else if (t.name === 'w:t' && own && !field && top.name === 'w:r' && top.plain && !top.locked) plain.add(t.start);
+      } else if (own && (t.name === 'w:t' || p.segs[seg]?.tagStart === t.start) && !field && top.name === 'w:r' && top.plain && !top.locked) plain.add(t.start);
       if (top.name === 'w:sdtPr' && !WRAPPER_PR.has(t.name)) {
         open[open.length - 2].form = true;
         if (own) mark(); // such a control is not text, even with no words in it
@@ -322,22 +323,26 @@ export function paragraphs(xml) {
 }
 
 /**
- * Raw offset inside an XML text for decoded offset `k` (a numeric entity counts as its decoded characters).
- * Offsets always sit on a character boundary because the caller never splits a surrogate pair.
+ * Raw offsets inside an XML text for decoded offsets (a numeric entity counts as its decoded characters). The function
+ * returned must be asked in rising order: it walks `raw` once. Offsets always sit on a character boundary because the
+ * caller never splits a surrogate pair.
  * @param {string} raw
- * @param {number} k
  */
-function rawIndex(raw, k) {
+function rawIndex(raw) {
+  const entities = raw.matchAll(ENTITY); // matchAll clones the regex: decode() shares ENTITY and would reset its lastIndex
+  let m = entities.next().value;
   let decoded = 0;
   let rawPos = 0;
-  for (const m of raw.matchAll(ENTITY)) { // matchAll clones the regex: decode() shares ENTITY and would reset its lastIndex
-    if (decoded >= k) break;
-    const plain = m.index - rawPos;
-    if (decoded + plain >= k) break;
-    decoded += plain + decode(m[0]).length;
-    rawPos = m.index + m[0].length;
-  }
-  return rawPos + (k - decoded);
+  return (/** @type {number} */ k) => {
+    while (m) {
+      const plain = m.index - rawPos;
+      if (decoded + plain >= k) break;
+      decoded += plain + decode(m[0]).length;
+      rawPos = m.index + m[0].length;
+      m = entities.next().value;
+    }
+    return rawPos + (k - decoded);
+  };
 }
 
 /**
@@ -368,10 +373,171 @@ function keepSpaces(tag) {
   return tag.replace(/^<w:t/, '<w:t xml:space="preserve"');
 }
 
+// One word, or one character of anything else (a space, a mark, a tab). Chinese, Japanese and Thai write no spaces: one character each.
+const WORD = /(?:(?![\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}])[\p{L}\p{M}\p{N}_])+|[^]/gu;
+const MAX_SLIDE = 64; // how far, each way, a change in repeated text is moved to find an allowed place
+
+/** @typedef {{lo: number, hi: number, repl: string}} Change  `repl` goes where the old text from `lo` to `hi` was. */
+
 /**
- * Replace a paragraph's text in place. Only the changed middle (old text minus the common prefix and suffix)
- * moves: it lands in the run where the change starts, so unchanged characters keep their run, their formatting
- * and their original XML spelling.
+ * The tokens that stay, as [i, j] pairs: first as many words and marks as possible, then the spaces between them.
+ * Counted alike, two spaces that match by chance would outweigh one word that stayed.
+ * @param {string[]} a
+ * @param {string[]} b
+ */
+function matches(a, b) {
+  const solid = (/** @type {string[]} */ list) => list.flatMap((t, i) => (/\S/.test(t) ? [i] : []));
+  const ia = solid(a);
+  const ib = solid(b);
+  const words = lcs(ia.map((i) => a[i]), ib.map((i) => b[i])).map(([i, j]) => [ia[i], ib[j]]);
+  /** @type {number[][]} */ const out = [];
+  let i = 0; let j = 0;
+  for (const [mi, mj] of [...words, [a.length, b.length]]) {
+    for (const [x, y] of lcs(a.slice(i, mi), b.slice(j, mj))) out.push([i + x, j + y]);
+    if (mi < a.length) out.push([mi, mj]);
+    i = mi + 1; j = mj + 1;
+  }
+  return out;
+}
+
+/**
+ * The separate changes that turn `old` into `next`, left to right. Words are compared (lcs); inside each changed
+ * stretch the common prefix and suffix are left out. A paragraph too long for lcs gives one change.
+ * @param {string} old
+ * @param {string} next
+ * @param {number} at where `old` starts in the paragraph text
+ * @returns {Change[]}
+ */
+function compare(old, next, at) {
+  const a = old.match(WORD) ?? [];
+  const b = next.match(WORD) ?? [];
+  let pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre += 1;
+  let suf = 0;
+  while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf += 1;
+  const same = matches(a.slice(pre, a.length - suf), b.slice(pre, b.length - suf)).map(([i, j]) => [i + pre, j + pre]);
+  /** @type {Change[]} */ const out = [];
+  let i = pre; let j = pre;
+  let pos = at + a.slice(0, pre).join('').length;
+  for (const [mi, mj] of [...same, [a.length - suf, b.length - suf]]) {
+    const was = a.slice(i, mi).join('');
+    const now = b.slice(j, mj).join('');
+    if (was !== now) {
+      let l = 0;
+      while (l < was.length && l < now.length && was[l] === now[l]) l += 1;
+      if (l > 0 && /[\uD800-\uDBFF]/.test(was[l - 1]) && l < was.length) l -= 1; // never split a surrogate pair
+      let r = 0;
+      while (r < was.length - l && r < now.length - l && was[was.length - 1 - r] === now[now.length - 1 - r]) r += 1;
+      if (r > 0 && /[\uDC00-\uDFFF]/.test(was[was.length - r])) r -= 1;
+      out.push({ lo: pos + l, hi: pos + was.length - r, repl: now.slice(l, now.length - r) });
+    }
+    pos += was.length + (a[mi] ?? '').length;
+    i = mi + 1; j = mj + 1;
+  }
+  return out;
+}
+
+/**
+ * The changes of a whole paragraph. Tabs and line breaks (and "-", if the paragraph holds a non-breaking hyphen) can
+ * be neither written nor removed, so when both texts have the same ones in the same order they are paired up first
+ * and only what lies between them is compared. Otherwise the texts are compared whole, and the checks refuse.
+ * @param {Para} p
+ * @param {string} next
+ */
+function changesOf(p, next) {
+  const fixed = p.segs.some((s) => s.kind === 'fixed' && s.text === '-') ? /([\t\n\r-])/ : /([\t\n\r])/;
+  let a = p.text.split(fixed); // text, separator, text, ...
+  let b = next.split(fixed);
+  if (a.length !== b.length || a.some((x, i) => i % 2 && x !== b[i])) { a = [p.text]; b = [next]; }
+  let at = 0;
+  return a.flatMap((x, i) => {
+    const found = i % 2 ? [] : compare(x, b[i], at);
+    at += x.length;
+    return found;
+  });
+}
+
+/**
+ * Where a change can sit. In repeated text an insertion or a removal gives the same result at several places:
+ * the one compare() chose comes first, then those to its left, then to its right. A replacement has one place.
+ * @param {string} old
+ * @param {Change} c
+ * @param {number} min
+ * @param {number} max
+ */
+function* places(old, c, min, max) {
+  yield c;
+  if (c.lo < c.hi && c.repl) return;
+  for (const step of [-1, 1]) {
+    let { lo, hi, repl } = c;
+    for (let n = 0; n < MAX_SLIDE; n += 1) {
+      if (step < 0) {
+        if (lo <= min || old[lo - 1] !== (repl ? repl[repl.length - 1] : old[hi - 1])) break;
+        if (repl) repl = old[lo - 1] + repl.slice(0, -1);
+      } else {
+        if (hi >= max || old[hi] !== (repl ? repl[0] : old[lo])) break;
+        if (repl) repl = repl.slice(1) + old[lo];
+      }
+      lo += step; hi += step;
+      if (!/[\uDC00-\uDFFF]/.test(`${old[lo] ?? ''}${old[hi] ?? ''}`)) yield { lo, hi, repl };
+    }
+  }
+}
+
+/**
+ * The first index of the sorted `list` whose key is at least `k`.
+ * @template T
+ * @param {T[]} list
+ * @param {number} k
+ * @param {(x: T) => number} key
+ */
+function firstFrom(list, k, key) {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (key(list[mid]) < k) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * May this one change be made, and which run takes its new characters?
+ * @param {Para} p
+ * @param {Set<number>} plain from survey()
+ * @param {number[]} marks from survey()
+ * @param {Change} change
+ * @returns {string | (Change & {into: Seg, around: Seg[]})} the reason to refuse, or the change with `into`: a plain <w:t>,
+ * or a tab, line break or hyphen beside which a new <w:t> goes. around: the segments that touch the change.
+ */
+function fit(p, plain, marks, change) {
+  const { lo, hi } = change;
+  /** @type {Seg[]} */ const around = [];
+  for (let i = firstFrom(p.segs, lo, (s) => s.b); i < p.segs.length && p.segs[i].a <= hi; i += 1) around.push(p.segs[i]);
+  const ok = (/** @type {Seg} */ s) => plain.has(s.tagStart);
+  if (around.some((s) => s.kind === 'fixed' && s.a >= lo && s.b <= hi)) return 'edit removes a tab or line break (or a non-breaking hyphen): not in v1';
+  // no special character may be removed, and none may be written between two of them
+  if (around.some((s) => s.kind === 't' && s.a < hi && s.b > lo && s.b > s.a && !ok(s))) return SPECIAL;
+  // nothing that is not text may be reached across; new characters exactly at it, between plain ones, have no side
+  const mark = marks[firstFrom(marks, lo, (m) => m)];
+  const plainLeft = (/** @type {Seg} */ s) => s.a < lo && lo <= s.b && ok(s);
+  const plainRight = (/** @type {Seg} */ s) => s.a <= lo && lo < s.b && ok(s);
+  const text = around.filter((s) => s.kind === 't');
+  if (marks[firstFrom(marks, lo + 1, (m) => m)] < hi || (lo === hi && mark === lo && text.some(plainLeft) && text.some(plainRight))) return MARK;
+  // This <w:t> takes the new characters: the plain one holding position lo, else (on a border) the plain one ending at lo.
+  const near = text.filter((s) => s.a <= lo && lo <= s.b && ok(s));
+  /** @type {Seg|undefined} */ let into = near.find((s) => lo < s.b) ?? near[0];
+  if (!into) { // no <w:t> borders the spot: a new one goes beside the tab, break or hyphen there, after it if there is one before
+    if (mark === lo && around.some(plainLeft) && around.some(plainRight)) return MARK;
+    into = around.find((s) => s.kind === 'fixed' && (s.b === lo || s.a === lo) && ok(s));
+  }
+  return into ? { ...change, into, around } : SPECIAL;
+}
+
+/**
+ * Replace a paragraph's text in place. Each separate change is checked and written on its own: its new characters
+ * land in the run where it starts (beside a tab, line break or hyphen, in a new <w:t> in that one's run), so unchanged
+ * words keep their run, their formatting and their original XML spelling. All changes are made, or none.
  * @param {string} xml
  * @param {Para} p
  * @param {string} next
@@ -383,50 +549,66 @@ export function replaceText(xml, p, next) {
   if (typeof next !== 'string') throw new Error('new text must be a string');
   const old = p.text;
   if (old === next) return xml;
-  let pre = 0;
-  while (pre < old.length && pre < next.length && old[pre] === next[pre]) pre += 1;
-  if (pre > 0 && /[\uD800-\uDBFF]/.test(old[pre - 1]) && pre < old.length) pre -= 1; // never split a surrogate pair
-  let suf = 0;
-  while (suf < old.length - pre && suf < next.length - pre && old[old.length - 1 - suf] === next[next.length - 1 - suf]) suf += 1;
-  if (suf > 0 && /[\uDC00-\uDFFF]/.test(old[old.length - suf])) suf -= 1;
-  const lo = pre; const hi = old.length - suf;
-  const repl = next.slice(pre, next.length - suf);
-  checkText(repl); // tabs and line breaks may stay where they are, but cannot be written
-  if (p.segs.some((s) => s.kind === 'fixed' && s.a >= lo && s.b <= hi)) throw new Error('edit removes a tab or line break (or a non-breaking hyphen): not in v1');
-  const ts = p.segs.filter((s) => s.kind === 't');
-  if (ts.length === 0) {
-    if (old !== '') throw new Error('paragraph holds only tabs or line breaks: edit refused (non-breaking hyphens count too)');
+  if (!p.segs.length) {
+    checkText(next);
     if (after) throw new Error(SPECIAL); // the new run would go at the end of the paragraph
     const run = `<w:r><w:t xml:space="preserve">${encode(next)}</w:t></w:r>`;
     return p.end === p.openEnd
       ? `${xml.slice(0, p.start)}${xml.slice(p.start, p.openEnd - 2)}>${run}</w:p>${xml.slice(p.end)}`
       : `${xml.slice(0, p.end - 6)}${run}${xml.slice(p.end - 6)}`;
   }
-  const special = (/** @type {Seg} */ s) => !plain.has(s.tagStart);
-  // no special character may be removed, and none may be written between two of them
-  if (ts.some((s) => s.a < hi && s.b > lo && s.b > s.a && special(s))) throw new Error(SPECIAL);
-  // nothing that is not text may be reached across; new characters exactly at it, between plain ones, have no side
-  const plainAt = (/** @type {number} */ k) => ts.some((s) => s.a <= k && k < s.b && !special(s));
-  if (marks.some((b) => lo < b && b < hi) || (lo === hi && marks.includes(lo) && plainAt(lo - 1) && plainAt(lo))) throw new Error(MARK);
-  // This run takes the new characters: the plain run holding position lo, else (on a border) the plain run ending at lo.
-  const near = ts.filter((s) => s.a <= lo && lo <= s.b);
-  const into = near.find((s) => lo < s.b && !special(s)) ?? near.find((s) => !special(s)) ?? (near.length ? undefined : ts[ts.length - 1]);
-  if (!into || special(into)) throw new Error(SPECIAL);
-  let out = xml;
-  for (const s of [...ts].reverse()) { // right to left, so earlier offsets stay valid
-    const touched = s === into || (s.a < hi && s.b > lo);
-    if (!touched) continue;
-    const keepL = Math.max(s.a, Math.min(s.b, lo)) - s.a; // decoded characters kept on the left
-    const keepR = s.b - Math.min(s.b, Math.max(s.a, hi)); // ... and on the right
-    const raw = xml.slice(s.innerStart, s.innerEnd);
-    const inner = raw.slice(0, rawIndex(raw, keepL)) + (s === into ? encode(repl) : '') + raw.slice(rawIndex(raw, s.text.length - keepR));
-    out = out.slice(0, s.innerStart) + inner + out.slice(s.innerEnd);
-    const text = decode(inner);
-    if (/^\s|\s$/.test(text)) {
-      out = `${out.slice(0, s.tagStart)}${keepSpaces(out.slice(s.tagStart, s.innerStart))}${out.slice(s.innerStart)}`;
+  const changes = changesOf(p, next);
+  let min = 0;
+  const fitted = changes.map((c, i) => {
+    checkText(c.repl); // tabs and line breaks may stay where they are, but cannot be written
+    let why = '';
+    for (const at of places(old, c, min, changes[i + 1]?.lo ?? old.length)) {
+      const got = fit(p, plain, marks, at);
+      if (typeof got !== 'string') { min = got.hi; return got; }
+      why ||= got;
+    }
+    throw new Error(why);
+  });
+
+  /** @type {[number, number, string][]} */ const splices = []; // [from, to, new xml], offsets into `xml`
+  /** @type {Map<Seg, Change[]>} */ const cuts = new Map(); // per <w:t>, offsets into its own text, left to right
+  for (const { lo, hi, repl, into, around } of fitted) {
+    if (into.kind === 'fixed') {
+      const at = into.b === lo ? xml.indexOf('>', into.tagStart) + 1 : into.tagStart;
+      splices.push([at, at, `<w:t xml:space="preserve">${encode(repl)}</w:t>`]);
+      continue;
+    }
+    for (const s of around) {
+      if (s.kind !== 't' || (s !== into && !(s.a < hi && s.b > lo))) continue;
+      const own = (/** @type {number} */ k) => Math.max(s.a, Math.min(s.b, k)) - s.a;
+      const list = cuts.get(s) ?? [];
+      list.push({ lo: own(lo), hi: own(hi), repl: s === into ? repl : '' });
+      cuts.set(s, list);
     }
   }
-  return out;
+  for (const [s, list] of cuts) {
+    const tagStart = s.tagStart; const innerStart = /** @type {number} */ (s.innerStart); const innerEnd = /** @type {number} */ (s.innerEnd);
+    const raw = xml.slice(innerStart, innerEnd);
+    const at = rawIndex(raw);
+    let inner = '';
+    let from = 0;
+    for (const c of list) {
+      inner += raw.slice(from, at(c.lo)) + encode(c.repl);
+      from = at(c.hi);
+    }
+    inner += raw.slice(from);
+    if (/^\s|\s$/.test(decode(inner))) splices.push([tagStart, innerStart, keepSpaces(xml.slice(tagStart, innerStart))]);
+    splices.push([innerStart, innerEnd, inner]);
+  }
+  splices.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  const out = [];
+  let done = 0;
+  for (const [from, to, str] of splices) {
+    out.push(xml.slice(done, from), str);
+    done = to;
+  }
+  out.push(xml.slice(done));
+  return out.join('');
 }
 
 /**

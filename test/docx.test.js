@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as docx from '../src/docx.js';
 import * as bo from '../src/index.js';
-import { A, FC, T, bodyXml, docXml, miniDocx, refused, sandbox } from './helpers.js';
+import { A, FC, T, bodyXml, docXml, fixture, miniDocx, refused, sandbox } from './helpers.js';
 
 const { paragraphs, replaceText, deleteParagraph, insertAfter } = docx;
 
@@ -286,4 +286,183 @@ test('replace: bold, hyperlink, smart tag, table and list text are as editable a
   const xml = bodyXml(`${item('item')}<w:tbl><w:tr><w:tc><w:p>${T('cell')}</w:p></w:tc></w:tr></w:tbl>`);
   assert.equal(replaceText(xml, paragraphs(xml)[0], 'items'), xml.replace('>item<', '>items<'));
   assert.equal(replaceText(xml, paragraphs(xml)[1], 'cells'), xml.replace('>cell<', '>cells<'));
+});
+
+// Several changes in one paragraph: each is written on its own, unchanged words keep their run and spelling.
+const RED = '<w:rPr><w:color w:val="FF0000"/></w:rPr>';
+const BIG = '<w:rPr><w:sz w:val="36"/></w:rPr>';
+const BOLD = '<w:rPr><w:b/></w:rPr>';
+
+test('two changes: the colour and size of the words between and around them stay', () => {
+  const inner = (a, b) => `${T(`The quick ${a} fox `)}${T('jumps over ', RED)}${T('the lazy ', BIG)}${T(`${b} today.`)}`;
+  same(inner('brown', 'dog'), 'The quick red fox jumps over the lazy cat today.', inner('red', 'cat'));
+});
+
+test('three and more changes, a different look every few words', () => {
+  const inner = (a, b, c, d) => `${T(`${a} one `)}${T(`two ${b} `, RED)}${T('three ', BIG)}${T(`${c} four`, BOLD)}${T(` five ${d}.`)}`;
+  same(inner('aaa', 'bbb', 'ccc', 'ddd'), 'xx one two yyyy three z four five w.', inner('xx', 'yyyy', 'z', 'w'));
+});
+
+test('a real file: two changes in the first fixture leave the coloured and the larger words alone', () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const before = docXml(file);
+  const [hit] = bo.find(doc, 'The quick brown fox');
+  bo.edit(doc, { op: 'replace', chunk: hit.chunk, text: 'The quick red fox jumps over the lazy cat today.' }, A);
+  const runs = (xml) => xml.match(/<w:r>(?:(?!<\/w:r>).)*(?:jumps over|the lazy)(?:(?!<\/w:r>).)*<\/w:r>/gs);
+  assert.equal(runs(before).length, 2);
+  assert.deepEqual(runs(docXml(file)), runs(before));
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+// New words beside a tab, line break or hyphen: a new <w:t> in that one's run.
+const TAB = '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:tab/></w:r>';
+const W = (t) => `<w:t xml:space="preserve">${t}</w:t>`;
+const U = '<w:rPr><w:u w:val="single"/></w:rPr>';
+
+test('blank after a tab: the words go right after it, in its run', () => {
+  same(`${T('Name:')}${TAB}`, 'Name:\tAnn', `${T('Name:')}<w:r>${U}<w:tab/>${W('Ann')}</w:r>`);
+  same('<w:r><w:t>Name:</w:t><w:tab/></w:r>', 'Name:\tAnn & co', `<w:r><w:t>Name:</w:t><w:tab/>${W('Ann &amp; co')}</w:r>`);
+});
+
+test('words before a leading tab, between two tabs, and beside a line break or non-breaking hyphen', () => {
+  same(`${TAB}${T('x')}`, 'a\tx', `<w:r>${U}${W('a')}<w:tab/></w:r>${T('x')}`);
+  same('<w:r><w:tab/><w:tab/></w:r>', '\tmid\t', `<w:r><w:tab/>${W('mid')}<w:tab/></w:r>`);
+  same('<w:r><w:br/></w:r>', 'up\ndown', `<w:r>${W('up')}<w:br/>${W('down')}</w:r>`);
+  same(`${T('a')}<w:r><w:br/></w:r>`, 'a\nb', `${T('a')}<w:r><w:br/>${W('b')}</w:r>`);
+  same('<w:r><w:noBreakHyphen/></w:r>', 'e-mail', `<w:r>${W('e')}<w:noBreakHyphen/>${W('mail')}</w:r>`);
+  // the left tab is inside a date control: the plain one on the right takes the words
+  const date = '<w:sdt><w:sdtPr><w:date/></w:sdtPr><w:sdtContent><w:r><w:tab/></w:r></w:sdtContent></w:sdt>';
+  same(`${date}<w:r><w:tab/></w:r>`, '\tx\t', `${date}<w:r>${W('x')}<w:tab/></w:r>`);
+});
+
+test('two blanks in one paragraph, and a blank after a line break', () => {
+  const br = '<w:r><w:br/></w:r>';
+  same(`${T('Name:')}${TAB}${br}${T('Date:')}${TAB}`, 'Name:\tAnn\nDate:\tMay', `${T('Name:')}<w:r>${U}<w:tab/>${W('Ann')}</w:r>${br}${T('Date:')}<w:r>${U}<w:tab/>${W('May')}</w:r>`);
+  // where a <w:t> does border the spot (the next label starts right after the tab), the words join that run, as before
+  same(`${TAB}${T('Date:')}`, '\tAnn Date:', `${TAB}${T('Ann Date:')}`);
+  same(`${T('Sign:')}<w:r><w:br/></w:r>`, 'Sign:\nAnn', `${T('Sign:')}<w:r><w:br/>${W('Ann')}</w:r>`);
+});
+
+test('beside a tab inside a field, a form control or AlternateContent: refused', () => {
+  const sdt = '<w:sdt><w:sdtPr><w:date/></w:sdtPr><w:sdtContent><w:r><w:tab/></w:r></w:sdtContent></w:sdt>';
+  const field = `${FC('begin')}${FC('separate')}<w:r><w:tab/></w:r>${FC('end')}`;
+  const alt = '<w:r><mc:AlternateContent><mc:Choice><w:tab/></mc:Choice></mc:AlternateContent></w:r>';
+  for (const inner of [sdt, field, alt]) assert.throws(() => edited(inner, '\tx'), /special form|not text/, inner);
+});
+
+test('a mark between two tabs: new words have no side; a mark beside one tab: they stay on the tab side', () => {
+  const sym = '<w:r><w:sym w:char="F0FE"/></w:r>';
+  const tab = '<w:r><w:tab/></w:r>';
+  assert.throws(() => edited(`${tab}${sym}${tab}`, '\tx\t'), /not text/);
+  same(`${sym}${tab}`, 'x\t', `${sym}<w:r>${W('x')}<w:tab/></w:r>`);
+  same(`${tab}${sym}`, '\tx', `<w:r><w:tab/>${W('x')}</w:r>${sym}`);
+});
+
+for (const [name, piece, shown] of [['a field', FIELD, '7'], ['a date control', DATE, '7'], ['a Word emoji', EMOJI, '\u{1F60A}'], ['a footnote mark', '<w:r><w:footnoteReference w:id="2"/></w:r>', '']]) {
+  test(`two changes with ${name} between them: both written, the piece byte for byte`, () => {
+    same(`${T('old ')}${piece}${T(' end')}`, `new ${shown} stop`, `${T('new ')}${piece}${T(' stop')}`);
+  });
+}
+
+test('one allowed and one refused change in the same replace: nothing is written', () => {
+  const body = `<w:p>${T('see ')}${DATE}${T(' here')}</w:p>`;
+  const { file } = sandbox(miniDocx(body));
+  const doc = bo.open(file, A);
+  refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[0].id, text: 'look 8 here' }, A), /special form/);
+});
+
+test('numeric entities outside the changes stay as written, between two changes too', () => {
+  same(run('one &#8212; &#x24;5 two &#38; three'), 'ONE — $5 two & THREE', `<w:r><w:t>ONE &#8212; &#x24;5 two &#38; THREE</w:t></w:r>`);
+});
+
+test('repeated words: a change that would hit a field takes the plain copy instead', () => {
+  const field = `${FC('begin')}${FC('separate')}${T('7 ')}${FC('end')}`;
+  same(`${T('7 ')}${field}${T('end')}`, '7 end', `${T('')}${field}${T('end')}`);
+  same(`${field}${T('7 end')}`, '7 end', `${field}${T('end')}`);
+});
+
+test('chance spaces never outweigh a word that stayed; a rewritten sentence keeps the look of the words it kept', () => {
+  same(`${T('aa bb ')}${T('KEEP', RED)}`, 'KEEP cc dd', `${T('')}${T('KEEP cc dd', RED)}`);
+  // words added right where a run starts join that run, as they always have: "file " in front of the bold "the"
+  same(`${T('Send ')}${T('the', BOLD)}${T(' old report now')}`, 'Please file the new invoice', `${T('Please ')}${T('file the', BOLD)}${T(' new invoice')}`);
+});
+
+test('a moved word is two changes; Chinese text is compared character by character', () => {
+  same(`${T('keep ')}${T('old ', RED)}${T('keep')}`, 'new keep old keep', `${T('new keep ')}${T('old ', RED)}${T('keep')}`);
+  same(`${T('我们', RED)}${T('喜欢', BIG)}${T('咖啡')}`, '他们喜欢喝茶', `${T('他们', RED)}${T('喜欢', BIG)}${T('喝茶')}`);
+});
+
+test('a very long paragraph: compared word by word up to about 6000 words, past that one change that still reads as asked', () => {
+  const long = (n) => {
+    const words = Array.from({ length: n }, (_, i) => `w${i}`).join(' ');
+    const xml = bodyXml(`<w:p>${T(words)}${T(' tail', RED)}${T(' end')}</w:p>`);
+    const next = `X ${words} tail Y`;
+    const out = replaceText(xml, paragraphs(xml)[0], next);
+    assert.equal(paragraphs(out)[0].text, next);
+    assert.ok(docx.soundTags(out));
+    return out;
+  };
+  assert.ok(long(4000).includes(T(' tail', RED)), 'the words between two changes kept their run');
+  assert.ok(!long(7000).includes(T(' tail', RED)), 'too big for lcs: the whole middle was rewritten');
+});
+
+// Generated: random runs, looks, tabs, breaks, entities and emoji, random word edits. Fixed seed.
+test('generated: any word edits read as asked, and unchanged words keep their run properties', () => {
+  let seed = 20261223;
+  const rnd = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  const pick = (list) => list[rnd(list.length)];
+  const WORDS = ['alpha', 'be', 'gamma', 'the', 'a', 'x', 'Fish&Chips', '5<6', 'é', '\u{1F600}', '—', 'end.'];
+  const spell = (s) => [...s].map((c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : c.codePointAt(0) > 127 && rnd(2) ? `&#x${c.codePointAt(0).toString(16)};` : c)).join('');
+  const word = () => `W${rnd(1e6)}`; // a new word, never one of WORDS
+  let checked = 0;
+  for (let round = 0; round < 400; round += 1) {
+    // tokens: [text, the run it sits in]; every run has its own look
+    /** @type {[string, number][]} */ const tokens = [];
+    let inner = '';
+    const runs = 1 + rnd(8);
+    for (let r = 0; r < runs; r += 1) {
+      let body = '';
+      for (let k = 1 + rnd(4); k > 0; k -= 1) {
+        const fixed = rnd(8);
+        if (fixed < 2) { tokens.push([fixed ? '\n' : '\t', r]); body += fixed ? '<w:br/>' : '<w:tab/>'; continue; }
+        const w = `${pick(WORDS)}${tokens.length}`; // no old word twice, so each kept one can be followed
+        tokens.push([w, r], [' ', r]);
+        body += `<w:t xml:space="preserve">${spell(w)} </w:t>`;
+      }
+      inner += `<w:r><w:rPr><w:sz w:val="${r + 2}"/></w:rPr>${body}</w:r>`;
+    }
+    const old = tokens.map((t) => t[0]).join('');
+    // each old word is kept (with its run), replaced or removed; new words are added here and there
+    let next = '';
+    const kept = []; // [offset in next, word, run]
+    for (const [t, r] of tokens) {
+      const what = /^\s$/.test(t) ? 0 : rnd(6);
+      if (t !== ' ' && rnd(8) === 0) next += `${word()} `; // never glued to a kept word
+      if (what === 4) next += word();
+      else if (what !== 5) { if (!/^\s$/.test(t)) kept.push([next.length, t, r]); next += t; }
+    }
+    const before = `<w:p>${T('keep', RED)}</w:p>`;
+    const xml = bodyXml(`${before}<w:p>${inner}</w:p>${before}`);
+    const out = replaceText(xml, paragraphs(xml)[1], next);
+    const label = `round ${round}: ${JSON.stringify([old, next])}`;
+    const after = paragraphs(out);
+    assert.equal(after[1].text, next, label);
+    assert.ok(docx.soundTags(out), label);
+    const [head, tail] = xml.split(`<w:p>${inner}</w:p>`);
+    assert.ok(out.startsWith(`${head}<w:p>`) && out.endsWith(`</w:p>${tail}`), label);
+    // the look of every character: the size of the run it is in now
+    const look = [];
+    for (const [, sz, body] of out.slice(after[1].start, after[1].end).matchAll(/<w:r><w:rPr><w:sz w:val="(\d+)"\/><\/w:rPr>(.*?)<\/w:r>/g)) {
+      for (const s of paragraphs(bodyXml(`<w:p><w:r>${body}</w:r></w:p>`))[0].text) look.push(...Array(s.length).fill(Number(sz) - 2));
+    }
+    assert.equal(look.length, next.length, label);
+    for (const [at, w, r] of kept) assert.deepEqual(look.slice(at, at + w.length), Array(w.length).fill(r), `${label}: ${w}`);
+    checked += kept.length;
+  }
+  assert.ok(checked > 1000, `only ${checked} kept words were checked`);
+});
+
+test('tabs stay put while the words on both sides of one trade places', () => {
+  same(`<w:r><w:t>red</w:t><w:tab/><w:t>blue</w:t></w:r>`, 'blue\tred', `<w:r><w:t>blue</w:t><w:tab/><w:t>red</w:t></w:r>`);
 });

@@ -44,8 +44,8 @@ export function replay(lines) {
   return ids;
 }
 
-/** Longest common subsequence of two hash lists, as matched [i, j] pairs. Too big a table: no matches (all positional). */
-function lcs(/** @type {string[]} */ a, /** @type {string[]} */ b) {
+/** Longest common subsequence of two string lists, as matched [i, j] pairs. Too big a table: no matches. */
+export function lcs(/** @type {string[]} */ a, /** @type {string[]} */ b) {
   const w = b.length + 1;
   if ((a.length + 1) * w > 4e7) return [];
   const t = new Uint32Array((a.length + 1) * w);
