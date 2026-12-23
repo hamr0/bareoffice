@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as docx from '../src/docx.js';
 import * as bo from '../src/index.js';
-import { A, bodyXml, docXml, miniDocx, sandbox } from './helpers.js';
+import { A, bodyXml, docXml, miniDocx, refused, sandbox } from './helpers.js';
 
 const { paragraphs, replaceText, deleteParagraph, insertAfter } = docx;
 
@@ -123,16 +123,12 @@ const LOOK = '<w:pStyle w:val="Quote"/><w:jc w:val="center"/>';
 const MARKS = ['ins', 'del', 'moveFrom', 'moveTo'].map((n, k) => `<w:${n} w:id="${k + 1}" ${BY}/>`);
 // [name, the reference paragraph's <w:pPr> content, what the new paragraph's <w:pPr> must hold]
 const COPIES = [
-  ['a tracked paragraph format change (pPrChange)', `${LOOK}<w:pPrChange w:id="1" ${BY}><w:pPr><w:jc w:val="left"/></w:pPr></w:pPrChange>`, LOOK],
-  ['a section break with a tracked change (sectPrChange)', `${LOOK}<w:sectPr><w:pgSz w:w="1"/><w:sectPrChange w:id="1" ${BY}><w:sectPr><w:pgSz w:w="2"/></w:sectPr></w:sectPrChange></w:sectPr>`, LOOK],
   ['a self-closed section break', `${LOOK}<w:sectPr/>`, LOOK],
   ['a self-closed section break with an attribute', `${LOOK}<w:sectPr w:rsidR="00A1"/>`, LOOK],
-  ['a tracked run format change on the paragraph mark (rPrChange)', `${LOOK}<w:rPr><w:b/><w:rPrChange w:id="1" ${BY}><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr>`, `${LOOK}<w:rPr><w:b/></w:rPr>`],
-  ['inserted, deleted and moved paragraph marks', `${LOOK}<w:rPr>${MARKS.join('')}<w:b/></w:rPr>`, `${LOOK}<w:rPr><w:b/></w:rPr>`],
-  ['tracked numbering', `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/><w:numberingChange w:id="1" ${BY}/><w:ins w:id="2" ${BY}/></w:numPr>`, '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>'],
+  ['a section break', `${LOOK}<w:sectPr><w:pgSz w:w="1"/></w:sectPr>`, LOOK],
 ];
 for (const [name, has, copied] of COPIES) {
-  test(`insert next to ${name}: the look is copied, no revision record or section break is`, () => {
+  test(`insert next to ${name}: the look is copied, the section break is not`, () => {
     const ref = `<w:p><w:pPr>${has}</w:pPr>${run('ref')}</w:p>`;
     const added = `<w:p><w:pPr>${copied}</w:pPr><w:r><w:t xml:space="preserve">New</w:t></w:r></w:p>`;
     const tail = `<w:p>${run('tail')}</w:p>`;
@@ -146,10 +142,28 @@ for (const [name, has, copied] of COPIES) {
   });
 }
 
+// An insert beside a tracked change once wrote broken XML. Such a document now takes no edit at all (D33).
+const TRACKED_MARKS = [
+  ['a tracked paragraph format change (pPrChange)', `${LOOK}<w:pPrChange w:id="1" ${BY}><w:pPr><w:jc w:val="left"/></w:pPr></w:pPrChange>`],
+  ['a section break with a tracked change (sectPrChange)', `${LOOK}<w:sectPr><w:pgSz w:w="1"/><w:sectPrChange w:id="1" ${BY}><w:sectPr><w:pgSz w:w="2"/></w:sectPr></w:sectPrChange></w:sectPr>`],
+  ['a tracked run format change on the paragraph mark (rPrChange)', `${LOOK}<w:rPr><w:b/><w:rPrChange w:id="1" ${BY}><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr>`],
+  ['inserted, deleted and moved paragraph marks', `${LOOK}<w:rPr>${MARKS.join('')}<w:b/></w:rPr>`],
+  ['tracked numbering', `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/><w:numberingChange w:id="1" ${BY}/><w:ins w:id="2" ${BY}/></w:numPr>`],
+];
+for (const [name, has] of TRACKED_MARKS) {
+  test(`insert next to ${name} is refused`, () => {
+    const { file } = sandbox(miniDocx(`<w:p><w:pPr>${has}</w:pPr>${run('ref')}</w:p><w:p>${run('tail')}</w:p>`));
+    const doc = bo.open(file, A);
+    for (const op of ['insertAfter', 'insertBefore']) {
+      refused(file, () => bo.edit(doc, { op, chunk: doc.ids[0].id, text: 'New' }, A), /tracked changes that are not accepted or rejected/);
+    }
+  });
+}
+
 test('insert next to a paragraph whose <w:pPr> never closes copies no properties, and none of its body', () => {
   for (const broken of [
     `<w:p><w:pPr><w:jc w:val="center"/>${run('secret')}</w:p>`,
-    `<w:p><w:pPr><w:pPrChange w:id="1" ${BY}><w:pPr></w:pPr></w:pPrChange>${run('secret')}</w:p>`,
+    `<w:p><w:pPr><w:rPr></w:rPr>${run('secret')}</w:p>`,
   ]) {
     const xml = bodyXml(broken);
     const out = insertAfter(xml, paragraphs(xml)[0], 'New');
@@ -226,4 +240,52 @@ test('replace: a <w:t> that needs xml:space ends with exactly one, saying preser
 test('replace: a <w:t> that needs no xml:space keeps its tag as written', () => {
   const xml = bodyXml(`<w:p><w:r><w:t xml:space='default'>old</w:t></w:r></w:p>`);
   assert.equal(docx.replaceText(xml, docx.paragraphs(xml)[0], 'new'), xml.replace('>old<', '>new<'));
+});
+
+// D32: words around a special piece stay editable, and the new characters land in the plain run on the right side.
+const T = (t, rPr = '') => `<w:r>${rPr}<w:t xml:space="preserve">${t}</w:t></w:r>`;
+const FC = (type) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+const FIELD = `${FC('begin')}<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>${FC('separate')}${T('7')}${FC('end')}`;
+const SIMPLE = `<w:fldSimple w:instr=" PAGE ">${T('7')}</w:fldSimple>`;
+const EMOJI = '<w:r><w:rPr><mc:AlternateContent><mc:Choice Requires="w16se"><w:rFonts w:hint="eastAsia"/></mc:Choice><mc:Fallback><w:rFonts w:eastAsia="Segoe UI Emoji"/></mc:Fallback></mc:AlternateContent></w:rPr>'
+  + '<mc:AlternateContent><mc:Choice Requires="w16se"><w16se:symEx w16se:font="Segoe UI Emoji" w16se:char="1F60A"/></mc:Choice><mc:Fallback><w:t>\u{1F60A}</w:t></mc:Fallback></mc:AlternateContent></w:r>';
+const DATE = `<w:sdt><w:sdtPr><w:date/></w:sdtPr><w:sdtContent>${T('7')}</w:sdtContent></w:sdt>`;
+
+const edited = (inner, next) => { const { xml, paras } = ps(`<w:p>${inner}</w:p>`); return replaceText(xml, paras[0], next); };
+const same = (inner, next, expected) => assert.equal(edited(inner, next), bodyXml(`<w:p>${expected}</w:p>`), next);
+
+for (const [name, piece, shown] of [['a complex field', FIELD, '7'], ['a w:fldSimple', SIMPLE, '7'], ['a Word emoji', EMOJI, '\u{1F60A}'], ['a date control', DATE, '7']]) {
+  test(`replace: words before, after and between ${name} are editable, the piece byte for byte`, () => {
+    const inner = `${T('see ')}${piece}${T(' here')}`;
+    same(inner, `look ${shown} here`, `${T('look ')}${piece}${T(' here')}`);
+    same(inner, `see ${shown} there`, `${T('see ')}${piece}${T(' there')}`);
+    // on the border: before the piece the new characters end the left run, after it they start the right run
+    same(inner, `see now ${shown} here`, `${T('see now ')}${piece}${T(' here')}`);
+    same(inner, `see ${shown}! here`, `${T('see ')}${piece}${T('! here')}`);
+    same(inner, `see ${shown}`, `${T('see ')}${piece}${T('')}`); // an emptied run stays
+    const two = `${piece}${T(' and ')}${piece}`;
+    same(two, `${shown} or ${shown}`, `${piece}${T(' or ')}${piece}`);
+  });
+}
+
+test('replace: a wrapper content control is editable (Google Docs exports wrap ordinary text in one)', () => {
+  for (const pr of ['', '<w:rPr><w:b/></w:rPr>', '<w:id w:val="-1"/><w:tag w:val="goog_rdk_0"/>', '<w:alias w:val="x"/><w:richText/>']) {
+    const sdt = (t) => `<w:sdt><w:sdtPr>${pr}</w:sdtPr><w:sdtEndPr/><w:sdtContent>${T(t)}</w:sdtContent></w:sdt>`;
+    same(`${T('a ')}${sdt('old')}`, 'a new', `${T('a ')}${sdt('new')}`);
+    const xml = bodyXml(`<w:sdt><w:sdtPr>${pr}</w:sdtPr><w:sdtContent><w:p>${T('old')}</w:p></w:sdtContent></w:sdt>`);
+    assert.equal(replaceText(xml, paragraphs(xml)[0], 'new'), xml.replace('>old<', '>new<'), pr);
+  }
+});
+
+test('replace: bold, hyperlink, smart tag, table and list text are as editable as before', () => {
+  const link = (t) => `<w:hyperlink r:id="rId1">${T(t, '<w:rPr><w:b/></w:rPr>')}</w:hyperlink>`;
+  const smart = (t) => `<w:smartTag w:element="place"><w:smartTagPr><w:attr w:name="a" w:val="b"/></w:smartTagPr>${T(t)}</w:smartTag>`;
+  same(`${T('go to ')}${link('the site')}`, 'go to our site', `${T('go to ')}${link('our site')}`);
+  same(`${link('the site')}${T(' now')}`, 'the sites now', `${link('the site')}${T('s now')}`); // a border goes to the run that starts there, as before
+  same(`${T('in ')}${smart('Paris')}`, 'in Rome', `${T('in ')}${smart('Rome')}`);
+  same(T('bold', '<w:rPr><w:b/></w:rPr>'), 'bolder', T('bolder', '<w:rPr><w:b/></w:rPr>'));
+  const item = (t) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>${T(t)}</w:p>`;
+  const xml = bodyXml(`${item('item')}<w:tbl><w:tr><w:tc><w:p>${T('cell')}</w:p></w:tc></w:tr></w:tbl>`);
+  assert.equal(replaceText(xml, paragraphs(xml)[0], 'items'), xml.replace('>item<', '>items<'));
+  assert.equal(replaceText(xml, paragraphs(xml)[1], 'cells'), xml.replace('>cell<', '>cells<'));
 });

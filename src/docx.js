@@ -17,8 +17,8 @@ const decode = (s) => s.replace(ENTITY, (_, e) => (
 const encode = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // Paragraphs, table cells, text box contents and nested tables, in one pass. `<w:tc(?=[\s>/])` does not match <w:tcPr>, nor <w:tbl...> <w:tblPr>.
-// Also <mc:AlternateContent> and its branches. Their `[^<>]*` never swallows a tag after them.
-const TAG = /<w:p(?=[\s>/])[^>]*?(\/?)>|<\/w:p>|<w:tc(?=[\s>/])[^>]*>|<\/w:tc>|<w:tbl(?=[\s>/])[^>]*>|<w:txbxContent(?=[\s>/])[^>]*>|<\/w:txbxContent>|<mc:AlternateContent(?=[\s>/])[^<>]*>|<\/mc:AlternateContent>|<mc:(?:Choice|Fallback)(?=[\s>/])/g;
+// Also <mc:AlternateContent> and its branches, and <w:moveFrom> (moved away). Their `[^<>]*` never swallows a tag after them.
+const TAG = /<w:p(?=[\s>/])[^>]*?(\/?)>|<\/w:p>|<w:tc(?=[\s>/])[^>]*>|<\/w:tc>|<w:tbl(?=[\s>/])[^>]*>|<w:txbxContent(?=[\s>/])[^>]*>|<\/w:txbxContent>|<mc:AlternateContent(?=[\s>/])[^<>]*>|<\/mc:AlternateContent>|<mc:(?:Choice|Fallback)(?=[\s>/])|<w:moveFrom(?=[\s>/])[^<>]*>|<\/w:moveFrom>/g;
 // What one paragraph holds, searched in its own gaps only: a <w:t> opening tag (group 1), a tab, a line break.
 // A self-closed `<w:t />` matches here too and is skipped after the match: a regex that refused it would rescan it from every `<w:t `.
 const OWN = /(<w:t(?:\s[^>]*)?>)|<w:tab(?=[\s/])[^>]*\/>|<w:(?:br|cr)(?=[\s/])[^>]*\/>/g;
@@ -31,8 +31,14 @@ const ATTR = /\s+([^\s<>\/"'=]+)\s*=\s*(?:"[^"]*"|'[^']*')/y;
 const TAG_END = /\s*\/?>/y;
 // A doctype: quoted strings and an [internal subset], which has quoted strings, comments and instructions of its own. Each part has one way to match.
 const DOCTYPE = /<!DOCTYPE[^[>"']*(?:(?:"[^"]*"|'[^']*'|\[[^\]"'<]*(?:(?:"[^"]*"|'[^']*'|<!--[^-]*(?:-(?!->)[^-]*)*-->|<\?[^?]*(?:\?(?!>)[^?]*)*\?>|<(?!!--|\?))[^\]"'<]*)*\])[^[>"']*)*>/y;
-// What an inserted paragraph must not copy from its neighbour: a section break, and tracked-change records.
-const UNCOPIED = new Set(['w:sectPr', 'w:pPrChange', 'w:rPrChange', 'w:ins', 'w:del', 'w:moveFrom', 'w:moveTo', 'w:numberingChange']);
+// A tracked change not yet accepted or rejected (ECMA-376 17.13.5, and Word 2010's co-authoring conflicts): no edit (D33).
+const REVISION = /^(?:w:(?:ins|del|moveFrom|moveTo|(?:moveFrom|moveTo)Range(?:Start|End)|(?:pPr|rPr|sectPr|tblPr|tblPrEx|tblGrid|trPr|tcPr)Change|numberingChange|cellIns|cellDel|cellMerge|customXml(?:Ins|Del|MoveFrom|MoveTo)Range(?:Start|End))|w14:(?:conflictIns|conflictDel|customXmlConflict(?:Ins|Del)Range(?:Start|End)))$/;
+// Plain text (D32) is a <w:t> in a <w:r>, with nothing but these between it and its paragraph. Anything else is special.
+const CARRIES = new Set(['w:r', 'w:hyperlink', 'w:smartTag', 'w:sdt', 'w:sdtContent']);
+// A content control (<w:sdt>) is a mere wrapper if its <w:sdtPr> holds nothing but these.
+const WRAPPER_PR = new Set(['w:rPr', 'w:alias', 'w:tag', 'w:id', 'w:richText']);
+const FIELD_CHAR = /\sw:fldCharType\s*=\s*(?:"([^"]*)"|'([^']*)')/;
+const SPECIAL = 'the change touches text that Word fills in or keeps in a special form (a field, a form box, an emoji): replace refused';
 
 /**
  * Every element tag of `xml` from offset `from` on. Comments, CDATA, processing instructions and a doctype are skipped.
@@ -100,6 +106,50 @@ export function soundTags(xml) {
 }
 
 /**
+ * What an edit of `p` must know from the whole of document.xml. Read at edit time only: open() and the hashes never need it.
+ * Throws if a tracked change is outstanding (D33). A stray close tag is ignored: refusing broken tags is D31's job.
+ * @param {string} xml
+ * @param {Para} p
+ * @returns {{plain: Set<number>, before: boolean, after: boolean, cut: boolean}} plain: tagStart of every <w:t> of `p` that
+ * replace may change. before / after: the point right before / after `p` is inside a field or a special content control.
+ * cut: deleting `p` would take only part of one.
+ */
+function survey(xml, p) {
+  /** @type {Set<number>} */ const plain = new Set();
+  // Open elements. plain: it can hold plain text. form: a content control that is not a mere wrapper. locked: inside one.
+  const open = [{ name: '', plain: false, form: false, locked: false }];
+  let field = 0; // complex fields open here: begin ... end, over any number of paragraphs
+  let stray = false; // `p` holds a field separator or end that has no begin
+  let before = false;
+  let after = false;
+  let locked = false;
+  for (const t of tags(xml)) {
+    const top = open[open.length - 1];
+    if (t.start === p.start) { locked = top.locked || top.form; before = locked || field > 0; }
+    if (t.close) {
+      if (top.name === t.name) open.pop();
+    } else {
+      if (REVISION.test(t.name)) throw new Error('the document has tracked changes that are not accepted or rejected yet: edit refused, settle them in Word first');
+      const own = t.start >= p.start && t.start < p.end;
+      if (t.name === 'w:fldChar') {
+        const m = FIELD_CHAR.exec(xml.slice(t.start, t.end));
+        const type = m ? m[1] ?? m[2] : '';
+        if (type === 'begin') field += 1;
+        else if (type === 'end' && field) field -= 1;
+        else if ((type !== 'separate' || !field) && own) { stray = true; plain.clear(); } // what came before may be a field result
+      } else if (t.name === 'w:t' && own && !field && top.name === 'w:r' && top.plain && !top.locked) plain.add(t.start);
+      if (top.name === 'w:sdtPr' && !WRAPPER_PR.has(t.name)) open[open.length - 2].form = true;
+      if (!t.empty) {
+        const carries = t.name === 'w:p' || (CARRIES.has(t.name) && top.plain && top.name !== 'w:r');
+        open.push({ name: t.name, plain: carries, form: false, locked: top.locked || top.form });
+      }
+    }
+    if (t.end === p.end) after = locked || field > 0;
+  }
+  return { plain, before, after, cut: before || after || stray };
+}
+
+/**
  * @typedef {object} Seg
  * @property {'t'|'fixed'} kind a <w:t> run text, or one tab / line break
  * @property {number} a start offset in the paragraph text
@@ -119,7 +169,6 @@ export function soundTags(xml) {
  * @property {string} text
  * @property {'table cell'|'text box'|null} mustStay deleting it would leave this container without a closing paragraph
  * @property {boolean} twin inside an AlternateContent with paragraphs in more than one branch: the same words saved twice
- * @property {boolean} twinText some of its own text sits inside an AlternateContent within it: those words may be saved twice too
  */
 
 /**
@@ -131,25 +180,24 @@ export function paragraphs(xml) {
   /** @type {any[]} */ const spans = [];
   /** @type {any[]} */ const stack = []; // open paragraphs, cells and text boxes; `up` is the nearest paragraph around an entry, cells and boxes skipped
   // Open AlternateContents, apart from `stack`: a stray or unclosed mc tag is ignored, never a refusal to read.
-  /** @type {{first: number, branches: number, seen: boolean, at: number, para: any}[]} */ const alts = [];
+  /** @type {{first: number, branches: number, seen: boolean}[]} */ const alts = [];
+  // Text moved away (<w:moveFrom>) is not read, like deleted text. Stray and unclosed tags are ignored too.
+  /** @type {number[]} */ const from = []; // open ones
+  /** @type {[number, number][]} */ const moved = []; // closed ones, outermost only, in order
   /** @type {number[]} */ const twins = []; // +1 where a twin's paragraphs start, -1 after they end
   const holdsParagraph = () => {
     const alt = alts[alts.length - 1];
     if (alt && !alt.seen) { alt.seen = true; alt.branches += 1; }
   };
-  const tags = xml.slice(0, xml.lastIndexOf('>') + 1); // a `<w:p ` with no `>` after it would otherwise scan to the end each time
+  const head = xml.slice(0, xml.lastIndexOf('>') + 1); // a `<w:p ` with no `>` after it would otherwise scan to the end each time
   TAG.lastIndex = 0;
-  for (let m = TAG.exec(tags); m; m = TAG.exec(tags)) {
+  for (let m = TAG.exec(head); m; m = TAG.exec(head)) {
     const t = m[0];
     const top = stack[stack.length - 1];
     const up = !top ? null : top.kind === 'p' ? top : top.up;
     if (t === '</mc:AlternateContent>') {
       const alt = alts.pop();
       if (!alt) continue;
-      if (alt.para && alt.para === up) { // opened and closed inside one paragraph: keep the outermost ranges only, in order
-        while (up.ranges.length && up.ranges[up.ranges.length - 1][0] > alt.at) up.ranges.pop();
-        up.ranges.push([alt.at, m.index]);
-      }
       if (!alt.branches) continue;
       holdsParagraph(); // the branch around it holds these paragraphs too
       if (alt.branches > 1) {
@@ -157,10 +205,17 @@ export function paragraphs(xml) {
         twins[spans.length] = (twins[spans.length] ?? 0) - 1;
       }
     } else if (t.startsWith('<mc:AlternateContent')) {
-      if (!t.endsWith('/>')) alts.push({ first: spans.length, branches: 0, seen: false, at: m.index, para: up });
+      if (!t.endsWith('/>')) alts.push({ first: spans.length, branches: 0, seen: false });
     } else if (t.startsWith('<mc:')) { // Choice or Fallback: a new branch starts
       const alt = alts[alts.length - 1];
       if (alt) alt.seen = false;
+    } else if (t.startsWith('<w:moveFrom')) {
+      if (!t.endsWith('/>')) from.push(m.index);
+    } else if (t === '</w:moveFrom>') {
+      const at = from.pop();
+      if (at === undefined) continue;
+      while (moved.length && moved[moved.length - 1][0] > at) moved.pop();
+      moved.push([at, m.index]);
     } else if (t === '</w:p>') {
       const s = stack.pop();
       if (!s || s.kind !== 'p') throw new Error('unbalanced </w:p>');
@@ -179,7 +234,7 @@ export function paragraphs(xml) {
     } else if (t.startsWith('<w:tbl')) {
       if (top && top.kind !== 'p') top.kids.push('tbl');
     } else {
-      const s = { kind: 'p', start: m.index, openEnd: m.index + t.length, end: -1, children: [], ranges: [], up, holder: top && top.kind !== 'p' ? top : null };
+      const s = { kind: 'p', start: m.index, openEnd: m.index + t.length, end: -1, children: [], up, holder: top && top.kind !== 'p' ? top : null };
       holdsParagraph();
       spans.push(s);
       if (s.holder) s.holder.kids.push(s);
@@ -187,19 +242,22 @@ export function paragraphs(xml) {
     }
   }
   if (stack.length) throw new Error('unclosed <w:p>, <w:tc> or <w:txbxContent>');
+  const movedAway = (/** @type {number} */ at) => { // binary search: the ranges are apart and in order
+    let lo = 0;
+    let hi = moved.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (moved[mid][1] < at) lo = mid + 1; else hi = mid;
+    }
+    return lo < moved.length && moved[lo][0] < at;
+  };
   let inTwins = 0;
   for (const [i, p] of spans.entries()) {
     inTwins += twins[i] ?? 0;
     p.twin = inTwins > 0;
     p.leaf = p.children.length === 0;
     p.segs = [];
-    p.twinText = false;
     let pos = 0;
-    let r = 0; // segs and ranges are both in xml order
-    const mark = (/** @type {number} */ at) => {
-      while (r < p.ranges.length && p.ranges[r][1] < at) r += 1;
-      if (r < p.ranges.length && p.ranges[r][0] < at) p.twinText = true;
-    };
     // The paragraph's own bytes: the gaps between its children. Nothing outside them is read, so paragraphs never rescan each other.
     // Within one gap it is not always linear: many unclosed `<w:tab `, `<w:br ` or `<w:cr ` before one `>` are quadratic (PRD D28).
     const gaps = [];
@@ -220,8 +278,7 @@ export function paragraphs(xml) {
       gap = gap.slice(0, gap.lastIndexOf('>') + 1); // a `<w:t ` with no `>` after it would otherwise scan to the end each time
       OWN.lastIndex = skip;
       for (let m = OWN.exec(gap); m; m = OWN.exec(gap)) {
-        if (m[1]?.endsWith('/>')) continue; // self-closed <w:t />: no text
-        mark(a + m.index);
+        if (m[1]?.endsWith('/>') || movedAway(a + m.index)) continue; // self-closed <w:t />: no text
         if (m[1] !== undefined) {
           const inner = m.index + m[0].length;
           const close = gap.indexOf('</w:t>', inner);
@@ -241,7 +298,7 @@ export function paragraphs(xml) {
     const kids = p.holder ? p.holder.kids : [];
     const closing = kids[kids.length - 1] === p && (kids.length < 2 || kids[kids.length - 2] === 'tbl');
     p.mustStay = !closing ? null : p.holder.kind === 'tc' ? 'table cell' : 'text box';
-    delete p.children; delete p.ranges; delete p.holder; delete p.up;
+    delete p.children; delete p.holder; delete p.up;
   }
   return spans;
 }
@@ -303,9 +360,8 @@ function keepSpaces(tag) {
  * @returns {string} the new document.xml
  */
 export function replaceText(xml, p, next) {
+  const { plain, after } = survey(xml, p);
   if (!p.leaf) throw new Error('paragraph holds a text box: edit refused');
-  // the changed characters would be split between the copies (D30)
-  if (p.twinText) throw new Error('paragraph holds text that Word saved twice: replace refused, change it in Word');
   if (typeof next !== 'string') throw new Error('new text must be a string');
   const old = p.text;
   if (old === next) return xml;
@@ -322,13 +378,19 @@ export function replaceText(xml, p, next) {
   const ts = p.segs.filter((s) => s.kind === 't');
   if (ts.length === 0) {
     if (old !== '') throw new Error('paragraph holds only tabs or line breaks: edit refused');
+    if (after) throw new Error(SPECIAL); // the new run would go at the end of the paragraph
     const run = `<w:r><w:t xml:space="preserve">${encode(next)}</w:t></w:r>`;
     return p.end === p.openEnd
       ? `${xml.slice(0, p.start)}${xml.slice(p.start, p.openEnd - 2)}>${run}</w:p>${xml.slice(p.end)}`
       : `${xml.slice(0, p.end - 6)}${run}${xml.slice(p.end - 6)}`;
   }
-  // The anchor run takes the new characters: the run holding position lo, else (pure insert at a run's end) the run ending at lo.
-  const anchor = ts.find((s) => s.a <= lo && lo < s.b) ?? ts.find((s) => s.b === lo) ?? ts[ts.length - 1];
+  const special = (/** @type {Seg} */ s) => !plain.has(/** @type {number} */ (s.tagStart));
+  // no special character may be removed, and none may be written between two of them
+  if (ts.some((s) => s.a < hi && s.b > lo && s.b > s.a && special(s))) throw new Error(SPECIAL);
+  // The anchor run takes the new characters: the plain run holding position lo, else (on a border) the plain run ending at lo.
+  const near = ts.filter((s) => s.a <= lo && lo <= s.b);
+  const anchor = near.find((s) => lo < s.b && !special(s)) ?? near.find((s) => !special(s)) ?? (near.length ? undefined : ts[ts.length - 1]);
+  if (!anchor || special(anchor)) throw new Error(SPECIAL);
   let out = xml;
   for (const s of [...ts].reverse()) { // right to left, so earlier offsets stay valid
     const touched = s === anchor || (s.a < hi && s.b > lo);
@@ -347,8 +409,7 @@ export function replaceText(xml, p, next) {
 }
 
 /**
- * The look of a paragraph: its own leading <w:pPr>, ended by depth (a tracked format change nests another one inside),
- * without what UNCOPIED names. '' if it has none, or if it never closes.
+ * The look of a paragraph: its own leading <w:pPr>, ended by depth, without its section break. '' if it has none, or if it never closes.
  * @param {string} body the paragraph after its opening tag
  */
 function lookOf(body) {
@@ -360,7 +421,7 @@ function lookOf(body) {
   let depth = 0;
   let drop = 0; // depth of the element being left out; 0 outside one
   for (const t of tags(body, start)) {
-    if (!t.close && !drop && UNCOPIED.has(t.name)) {
+    if (!t.close && !drop && t.name === 'w:sectPr') {
       out += body.slice(from, t.start);
       if (t.empty) from = t.end; else drop = depth + 1;
     }
@@ -379,13 +440,21 @@ function newParagraph(xml, ref, text) {
   return `<w:p>${lookOf(xml.slice(ref.openEnd, ref.end))}<w:r><w:t xml:space="preserve">${encode(text)}</w:t></w:r></w:p>`;
 }
 
+/** @param {string} xml @param {Para} p @param {string} text @param {'before'|'after'} side */
+function insert(xml, p, text, side) {
+  if (survey(xml, p)[side]) throw new Error('the new paragraph would land inside a field or a special content control: insert refused');
+  const at = side === 'after' ? p.end : p.start;
+  return xml.slice(0, at) + newParagraph(xml, p, text) + xml.slice(at);
+}
+
 /** @param {string} xml @param {Para} p @param {string} text */
-export const insertAfter = (xml, p, text) => xml.slice(0, p.end) + newParagraph(xml, p, text) + xml.slice(p.end);
+export const insertAfter = (xml, p, text) => insert(xml, p, text, 'after');
 /** @param {string} xml @param {Para} p @param {string} text */
-export const insertBefore = (xml, p, text) => xml.slice(0, p.start) + newParagraph(xml, p, text) + xml.slice(p.start);
+export const insertBefore = (xml, p, text) => insert(xml, p, text, 'before');
 
 /** @param {string} xml @param {Para} p */
 export function deleteParagraph(xml, p) {
+  if (survey(xml, p).cut) throw new Error('paragraph is part of a field or a special content control: delete refused');
   if (/<w:sectPr/.test(xml.slice(p.start, p.end))) throw new Error('paragraph holds a section break: delete refused');
   if (p.mustStay) throw new Error(`last paragraph in a ${p.mustStay}: delete refused`);
   return xml.slice(0, p.start) + xml.slice(p.end);
