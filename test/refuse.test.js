@@ -145,6 +145,7 @@ const HOSTILE = {
   'nested twin AlternateContents': rep('<mc:AlternateContent><mc:Choice><w:p/></mc:Choice><mc:Fallback><w:p/>', N / 2) + rep('</mc:Fallback></mc:AlternateContent>', N / 2),
   'many AlternateContents with text in one paragraph': '<w:p>' + rep('<mc:AlternateContent><mc:Choice><w:t>a</w:t></mc:Choice></mc:AlternateContent>', N) + '</w:p>',
   'AlternateContents nested inside one paragraph': '<w:p>' + rep('<mc:AlternateContent><mc:Choice>', N) + '<w:t>a</w:t>' + rep('</mc:Choice></mc:AlternateContent>', N) + '</w:p>',
+  'many unclosed <w:noBreakHyphen with one >': '<w:p>' + rep('<w:noBreakHyphen ', N) + '/></w:p>',
   'unclosed mc tags with no closing >': '<w:p>' + rep('<mc:AlternateContent ', N) + rep('<mc:Choice ', N) + '</w:p>',
 };
 for (const [name, inner] of Object.entries(HOSTILE)) {
@@ -623,6 +624,9 @@ const HOSTILE_SPECIAL = {
   'many tabs in moveFrom that never closes': rep('<w:moveFrom >', N) + T('a'),
   'many moveFrom ranges': rep('<w:moveFrom></w:moveFrom>', N) + rep(T('a'), N),
   'deeply nested moveFrom': rep('<w:moveFrom>', N) + T('a') + rep('</w:moveFrom>', N),
+  'many marks between many runs': rep(`${T('a')}<w:r><w:sym/></w:r>`, N),
+  'a drawing with very many tags': `${T('a')}<w:r><w:drawing>${rep('<a:b/>', N)}</w:drawing></w:r>`,
+  'many hyphens': rep('<w:r><w:noBreakHyphen/></w:r>', N) + T('a'),
 };
 for (const [name, inner] of Object.entries(HOSTILE_SPECIAL)) {
   test(`refuse: hostile xml, ${name}, is edited or refused in linear time`, () => {
@@ -640,3 +644,112 @@ for (const [name, inner] of Object.entries(HOSTILE_SPECIAL)) {
     assert.ok(ms2 < BUDGET_MS, `delete took ${ms2.toFixed(0)} ms CPU`);
   });
 }
+
+// ---------------------------------------------------------------- 11. replace never reaches across something that is not text (D32)
+const MARK = /something that is not text \(a check box, footnote mark, picture, symbol or equation\) sits there.*replace refused/;
+const inRun = (x) => `<w:r>${x}</w:r>`;
+const CHECKBOX = `${FC('begin', '<w:ffData><w:checkBox><w:default w:val="1"/></w:checkBox></w:ffData>')}${INSTR('FORMCHECKBOX')}${FC('separate')}${FC('end')}`;
+const FOOTNOTE = '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="2"/></w:r>';
+// everything that is not known to be harmless, unknown names included
+const MARKS = {
+  'a check box (FORMCHECKBOX)': CHECKBOX,
+  'a footnote reference': FOOTNOTE,
+  'an endnote reference': inRun('<w:endnoteReference w:id="2"/>'),
+  'an inline picture': inRun('<w:drawing><wp:inline><wp:extent cx="1" cy="1"/><a:graphic/></wp:inline></w:drawing>'),
+  'a w:pict': inRun('<w:pict><v:shape/></w:pict>'),
+  'a symbol (w:sym)': inRun('<w:sym w:font="Wingdings" w:char="F0FE"/>'),
+  'an equation (m:oMath)': '<m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath>',
+  'a picture in mc:AlternateContent': inRun('<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing/></mc:Choice><mc:Fallback><w:pict/></mc:Fallback></mc:AlternateContent>'),
+  'a soft hyphen': inRun('<w:softHyphen/>'),
+  'an element nothing knows': '<w:whatever/>',
+  'an empty w:fldSimple': '<w:fldSimple w:instr=" XE "/>',
+  'an empty content control that is not a mere wrapper': SDT('<w:picture/>', ''),
+};
+const inP = (inner, next) => { const xml = bodyXml(P(inner)); return replaceText(xml, paragraphs(xml)[0], next); };
+
+for (const [name, mark] of Object.entries(MARKS)) {
+  test(`replace: ${name} is never crossed; each side is editable and the new words stay on their side`, () => {
+    const inner = `${T('cat')}${mark}${T(' sat')}`;
+    assert.equal(paragraphs(bodyXml(P(inner)))[0].text, 'cat sat');
+    for (const next of ['dog stood', 'ca-sat', 'cats sat']) assert.throws(() => inP(inner, next), MARK, next); // the last: inserted at the mark
+    const same = (next, left, right) => assert.equal(inP(inner, next), bodyXml(P(`${T(left)}${mark}${T(right)}`)), next);
+    same('dog sat', 'dog', ' sat'); // ends at the mark
+    same('ca sat', 'ca', ' sat'); // removed up to the mark
+    same('cat-sat', 'cat', '-sat'); // starts at the mark
+    same('catsat', 'cat', 'sat');
+    same('cat ran', 'cat', ' ran');
+    // plain text on one side only: an insertion at the mark goes to that side
+    assert.equal(inP(`${mark}${T('sat')}`, 'a sat'), bodyXml(P(`${mark}${T('a sat')}`)));
+    assert.equal(inP(`${T('cat')}${mark}`, 'cats'), bodyXml(P(`${T('cats')}${mark}`)));
+  });
+}
+
+test('replace: a mark between two <w:t> of one run is a mark too', () => {
+  const inner = '<w:r><w:t>cat</w:t><w:footnoteReference w:id="2"/><w:t> sat</w:t></w:r>';
+  assert.throws(() => inP(inner, 'cats sat'), MARK);
+  assert.throws(() => inP(inner, 'dog stood'), MARK);
+  assert.equal(inP(inner, 'cat ran'), bodyXml(P(inner.replace('<w:t> sat', '<w:t xml:space="preserve"> ran'))));
+});
+
+test('replace: comments, bookmarks and the other harmless elements can be crossed, and written next to', () => {
+  const harmless = [
+    '<w:bookmarkStart w:id="0" w:name="a"/>', '<w:bookmarkEnd w:id="0"/>', '<w:commentRangeStart w:id="1"/>', '<w:commentRangeEnd w:id="1"/>',
+    '<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="1"/></w:r>', '<w:proofErr w:type="spellStart"/>',
+    '<w:permStart w:id="2" w:edGrp="everyone"/>', '<w:permEnd w:id="2"/>', '<w:r><w:lastRenderedPageBreak/></w:r>',
+  ];
+  for (const piece of harmless) {
+    const inner = `${T('cat')}${piece}${T(' sat')}`;
+    assert.equal(paragraphs(inP(inner, 'cats sat'))[0].text, 'cats sat', piece);
+    assert.equal(paragraphs(inP(inner, 'dog stood'))[0].text, 'dog stood', piece);
+  }
+  // hyperlink, smart tag and wrapper control, with their property elements
+  for (const wrap of [(x) => `<w:hyperlink r:id="r1">${x}</w:hyperlink>`, (x) => `<w:smartTag w:element="a"><w:smartTagPr><w:attr w:name="a" w:val="b"/></w:smartTagPr>${x}</w:smartTag>`, (x) => SDT('<w:rPr><w:b/></w:rPr><w:id w:val="1"/>', x)]) {
+    const inner = `${T('cat')}${wrap(T(' sat'))}`;
+    assert.equal(paragraphs(inP(inner, 'dog stood'))[0].text, 'dog stood');
+    assert.equal(paragraphs(inP(inner, 'cats sat'))[0].text, 'cats sat');
+  }
+});
+
+test('refuse: a form line of check boxes keeps each box beside its own words', () => {
+  const line = `${CHECKBOX}${T(' Yes ')}${CHECKBOX}${T(' No')}`;
+  const { file } = sandbox(miniDocx(`${P(line)}${P(`${T('cat')}${FOOTNOTE}${T(' sat')}`)}`));
+  const doc = bo.open(file, A);
+  const [form, note] = doc.ids.map((x) => x.id);
+  const rep = (chunk, text) => () => bo.edit(doc, { op: 'replace', chunk, text }, A);
+  refused(file, rep(form, ' Agree  Disagree'), MARK);
+  refused(file, rep(note, 'dog stood'), MARK);
+  refused(file, rep(note, 'cats sat'), MARK);
+  rep(form, ' Agree  No')();
+  rep(form, ' Agree  Disagree')();
+  rep(note, 'dog sat')();
+  assert.equal(docXml(file), bodyXml(`${P(`${CHECKBOX}${T(' Agree ')}${CHECKBOX}${T(' Disagree')}`)}${P(`${T('dog')}${FOOTNOTE}${T(' sat')}`)}`));
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+// ---------------------------------------------------------------- 12. a non-breaking hyphen is read as "-"
+const NBH = inRun('<w:noBreakHyphen/>');
+
+test('a non-breaking hyphen is read as "-", stays where it is, and cannot be removed or moved', () => {
+  const inner = `${T('the co')}${NBH}${T('op shop')}`;
+  const { file } = sandbox(miniDocx(P(inner)));
+  const doc = bo.open(file, A);
+  const [id] = doc.ids.map((x) => x.id);
+  const rep = (text) => () => bo.edit(doc, { op: 'replace', chunk: id, text }, A);
+  assert.equal(paragraphs(docXml(file))[0].text, 'the co-op shop');
+  assert.equal(bo.find(doc, 'co-op')[0].chunk, id);
+  assert.deepEqual(bo.find(doc, 'coop'), []);
+  refused(file, rep('the co-op shop'), /edit changes nothing/);
+  for (const text of ['the coop shop', 'the co op shop', 'co-op the shop']) refused(file, rep(text), /removes a tab or line break \(or a non-breaking hyphen\)/);
+  rep('our co-op shop')();
+  rep('our co-op store')();
+  assert.equal(docXml(file), bodyXml(P(`${T('our co')}${NBH}${T('op store')}`)));
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('a non-breaking hyphen is ignored in <w:pPr> and in moved-away text, and a paragraph of only hyphens takes no words', () => {
+  const xml = bodyXml(`<w:p><w:pPr><w:noBreakHyphen/></w:pPr>${T('a')}<w:moveFrom w:id="1">${NBH}</w:moveFrom><w:r><w:noBreakHyphen /></w:r></w:p>${P(NBH)}`);
+  const ps = paragraphs(xml);
+  assert.deepEqual(ps.map((p) => p.text), ['a-', '-']);
+  const only = bodyXml(P(NBH)); // no tracked change here: those refuse every edit
+  assert.throws(() => replaceText(only, paragraphs(only)[0], '-x'), /paragraph holds only tabs or line breaks: edit refused \(non-breaking hyphens count too\)/);
+});

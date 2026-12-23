@@ -424,7 +424,8 @@ test('D30: replace still works where the AlternateContent carries none of the pa
   for (const [label, content] of Object.entries(cases)) {
     const { file } = sandbox(miniDocx(`<w:p>${content}</w:p>${para('tail')}`));
     const doc = bo.open(file, A);
-    const next = texts(file)[0].replace('old', 'new');
+    // a picture saved twice between two runs is not crossed (D32): only the words after it change
+    const next = texts(file)[0].replace(label === 'between two text runs' ? 'ld' : 'old', 'new');
     bo.edit(doc, { op: 'replace', chunk: doc.ids[0].id, text: next }, A);
     bo.edit(doc, { op: 'replace', chunk: doc.ids[1].id, text: 'end' }, A);
     assert.deepEqual(texts(file), [next, 'end'], label);

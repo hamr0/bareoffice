@@ -19,9 +19,9 @@ const encode = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/
 // Paragraphs, table cells, text box contents and nested tables, in one pass. `<w:tc(?=[\s>/])` does not match <w:tcPr>, nor <w:tbl...> <w:tblPr>.
 // Also <mc:AlternateContent> and its branches, and <w:moveFrom> (moved away). Their `[^<>]*` never swallows a tag after them.
 const TAG = /<w:p(?=[\s>/])[^>]*?(\/?)>|<\/w:p>|<w:tc(?=[\s>/])[^>]*>|<\/w:tc>|<w:tbl(?=[\s>/])[^>]*>|<w:txbxContent(?=[\s>/])[^>]*>|<\/w:txbxContent>|<mc:AlternateContent(?=[\s>/])[^<>]*>|<\/mc:AlternateContent>|<mc:(?:Choice|Fallback)(?=[\s>/])|<w:moveFrom(?=[\s>/])[^<>]*>|<\/w:moveFrom>/g;
-// What one paragraph holds, searched in its own gaps only: a <w:t> opening tag (group 1), a tab, a line break.
+// What one paragraph holds, searched in its own gaps only: a <w:t> opening tag (group 1), a tab, a line break, a non-breaking hyphen.
 // A self-closed `<w:t />` matches here too and is skipped after the match: a regex that refused it would rescan it from every `<w:t `.
-const OWN = /(<w:t(?:\s[^>]*)?>)|<w:tab(?=[\s/])[^>]*\/>|<w:(?:br|cr)(?=[\s/])[^>]*\/>/g;
+const OWN = /(<w:t(?:\s[^>]*)?>)|<w:tab(?=[\s/])[^>]*\/>|<w:(?:br|cr)(?=[\s/])[^>]*\/>|<w:noBreakHyphen(?=[\s/])[^<>]*\/>/g;
 const PPR = /\s*<w:pPr>/y;
 // One element tag: the name, then anything up to the `>`; a `>` inside a quoted value does not end it.
 // The lookahead keeps the name from being split, so a tag with no end fails in linear time.
@@ -35,10 +35,16 @@ const DOCTYPE = /<!DOCTYPE[^[>"']*(?:(?:"[^"]*"|'[^']*'|\[[^\]"'<]*(?:(?:"[^"]*"
 const REVISION = /^(?:w:(?:ins|del|moveFrom|moveTo|(?:moveFrom|moveTo)Range(?:Start|End)|(?:pPr|rPr|sectPr|tblPr|tblPrEx|tblGrid|trPr|tcPr)Change|numberingChange|cellIns|cellDel|cellMerge|customXml(?:Ins|Del|MoveFrom|MoveTo)Range(?:Start|End))|w14:(?:conflictIns|conflictDel|customXmlConflict(?:Ins|Del)Range(?:Start|End)))$/;
 // Plain text (D32) is a <w:t> in a <w:r>, with nothing but these between it and its paragraph. Anything else is special.
 const CARRIES = new Set(['w:r', 'w:hyperlink', 'w:smartTag', 'w:sdt', 'w:sdtContent']);
+// What `replace` may cross (D32): these, the property elements below with all they hold, and what is read as a tab, break
+// or hyphen. Every other element in a paragraph, unknown names included, is a mark: something that is not text.
+const HARMLESS = new Set([...CARRIES, 'w:t', 'w:proofErr', 'w:lastRenderedPageBreak', 'w:bookmarkStart', 'w:bookmarkEnd',
+  'w:commentRangeStart', 'w:commentRangeEnd', 'w:commentReference', 'w:permStart', 'w:permEnd']);
+const PROPS = new Set(['w:pPr', 'w:rPr', 'w:smartTagPr', 'w:sdtPr', 'w:sdtEndPr']);
 // A content control (<w:sdt>) is a mere wrapper if its <w:sdtPr> holds nothing but these.
 const WRAPPER_PR = new Set(['w:rPr', 'w:alias', 'w:tag', 'w:id', 'w:richText']);
 const FIELD_CHAR = /\sw:fldCharType\s*=\s*(?:"([^"]*)"|'([^']*)')/;
 const SPECIAL = 'the change touches text that Word fills in or keeps in a special form (a field, a form box, an emoji): replace refused';
+const MARK = 'something that is not text (a check box, footnote mark, picture, symbol or equation) sits there: change the words on each side on its own, replace refused';
 
 /**
  * Every element tag of `xml` from offset `from` on. Comments, CDATA, processing instructions and a doctype are skipped.
@@ -110,14 +116,18 @@ export function soundTags(xml) {
  * Throws if a tracked change is outstanding (D33). A stray close tag is ignored: refusing broken tags is D31's job.
  * @param {string} xml
  * @param {Para} p
- * @returns {{plain: Set<number>, before: boolean, after: boolean, cut: boolean}} plain: tagStart of every <w:t> of `p` that
- * replace may change. before / after: the point right before / after `p` is inside a field or a special content control.
+ * @returns {{plain: Set<number>, marks: number[], before: boolean, after: boolean, cut: boolean}} plain: tagStart of every <w:t> of `p` that
+ * replace may change. marks: the offsets in the text of `p`, in order, where something that is not text sits. before / after: the point right before / after `p` is inside a field or a special content control.
  * cut: deleting `p` would take only part of one.
  */
 function survey(xml, p) {
   /** @type {Set<number>} */ const plain = new Set();
   // Open elements. plain: it can hold plain text. form: a content control that is not a mere wrapper. locked: inside one.
-  const open = [{ name: '', plain: false, form: false, locked: false }];
+  const open = [{ name: '', plain: false, form: false, locked: false, props: false }]; // props: inside a property element
+  /** @type {number[]} */ const marks = [];
+  let pos = 0; // the text offset reached in `p`
+  let seg = 0; // the next segment of `p`; tags and segments both come in document order
+  const mark = () => { if (marks[marks.length - 1] !== pos) marks.push(pos); };
   let field = 0; // complex fields open here: begin ... end, over any number of paragraphs
   let stray = false; // `p` holds a field separator or end that has no begin
   let before = false;
@@ -131,6 +141,10 @@ function survey(xml, p) {
     } else {
       if (REVISION.test(t.name)) throw new Error('the document has tracked changes that are not accepted or rejected yet: edit refused, settle them in Word first');
       const own = t.start >= p.start && t.start < p.end;
+      if (own && t.start > p.start) {
+        while (seg < p.segs.length && p.segs[seg].tagStart < t.start) pos = p.segs[seg++].b;
+        if (!top.props && !PROPS.has(t.name) && !HARMLESS.has(t.name) && p.segs[seg]?.tagStart !== t.start) mark();
+      }
       if (t.name === 'w:fldChar') {
         const m = FIELD_CHAR.exec(xml.slice(t.start, t.end));
         const type = m ? m[1] ?? m[2] : '';
@@ -138,24 +152,27 @@ function survey(xml, p) {
         else if (type === 'end' && field) field -= 1;
         else if ((type !== 'separate' || !field) && own) { stray = true; plain.clear(); } // what came before may be a field result
       } else if (t.name === 'w:t' && own && !field && top.name === 'w:r' && top.plain && !top.locked) plain.add(t.start);
-      if (top.name === 'w:sdtPr' && !WRAPPER_PR.has(t.name)) open[open.length - 2].form = true;
+      if (top.name === 'w:sdtPr' && !WRAPPER_PR.has(t.name)) {
+        open[open.length - 2].form = true;
+        if (own) mark(); // such a control is not text, even with no words in it
+      }
       if (!t.empty) {
         const carries = t.name === 'w:p' || (CARRIES.has(t.name) && top.plain && top.name !== 'w:r');
-        open.push({ name: t.name, plain: carries, form: false, locked: top.locked || top.form });
+        open.push({ name: t.name, plain: carries, form: false, locked: top.locked || top.form, props: top.props || PROPS.has(t.name) });
       }
     }
     if (t.end === p.end) after = locked || field > 0;
   }
-  return { plain, before, after, cut: before || after || stray };
+  return { plain, marks, before, after, cut: before || after || stray };
 }
 
 /**
  * @typedef {object} Seg
- * @property {'t'|'fixed'} kind a <w:t> run text, or one tab / line break
+ * @property {'t'|'fixed'} kind a <w:t> run text, or one tab / line break / non-breaking hyphen
  * @property {number} a start offset in the paragraph text
  * @property {number} b end offset in the paragraph text
  * @property {string} text
- * @property {number} [tagStart] xml offset of <w:t
+ * @property {number} tagStart xml offset of the element (<w:t, <w:tab, ...)
  * @property {number} [innerStart] xml offset of the text inside <w:t>
  * @property {number} [innerEnd]
  */
@@ -288,7 +305,8 @@ export function paragraphs(xml) {
           pos += text.length;
           OWN.lastIndex = close + '</w:t>'.length;
         } else {
-          p.segs.push({ kind: 'fixed', a: pos, b: pos + 1, text: m[0].startsWith('<w:tab') ? '\t' : '\n' });
+          const text = m[0].startsWith('<w:tab') ? '\t' : m[0].startsWith('<w:noBreakHyphen') ? '-' : '\n';
+          p.segs.push({ kind: 'fixed', tagStart: a + m.index, a: pos, b: pos + 1, text });
           pos += 1;
         }
       }
@@ -360,7 +378,7 @@ function keepSpaces(tag) {
  * @returns {string} the new document.xml
  */
 export function replaceText(xml, p, next) {
-  const { plain, after } = survey(xml, p);
+  const { plain, marks, after } = survey(xml, p);
   if (!p.leaf) throw new Error('paragraph holds a text box: edit refused');
   if (typeof next !== 'string') throw new Error('new text must be a string');
   const old = p.text;
@@ -374,19 +392,22 @@ export function replaceText(xml, p, next) {
   const lo = pre; const hi = old.length - suf;
   const repl = next.slice(pre, next.length - suf);
   checkText(repl); // tabs and line breaks may stay where they are, but cannot be written
-  if (p.segs.some((s) => s.kind === 'fixed' && s.a >= lo && s.b <= hi)) throw new Error('edit removes a tab or line break: not in v1');
+  if (p.segs.some((s) => s.kind === 'fixed' && s.a >= lo && s.b <= hi)) throw new Error('edit removes a tab or line break (or a non-breaking hyphen): not in v1');
   const ts = p.segs.filter((s) => s.kind === 't');
   if (ts.length === 0) {
-    if (old !== '') throw new Error('paragraph holds only tabs or line breaks: edit refused');
+    if (old !== '') throw new Error('paragraph holds only tabs or line breaks: edit refused (non-breaking hyphens count too)');
     if (after) throw new Error(SPECIAL); // the new run would go at the end of the paragraph
     const run = `<w:r><w:t xml:space="preserve">${encode(next)}</w:t></w:r>`;
     return p.end === p.openEnd
       ? `${xml.slice(0, p.start)}${xml.slice(p.start, p.openEnd - 2)}>${run}</w:p>${xml.slice(p.end)}`
       : `${xml.slice(0, p.end - 6)}${run}${xml.slice(p.end - 6)}`;
   }
-  const special = (/** @type {Seg} */ s) => !plain.has(/** @type {number} */ (s.tagStart));
+  const special = (/** @type {Seg} */ s) => !plain.has(s.tagStart);
   // no special character may be removed, and none may be written between two of them
   if (ts.some((s) => s.a < hi && s.b > lo && s.b > s.a && special(s))) throw new Error(SPECIAL);
+  // nothing that is not text may be reached across; new characters exactly at it, between plain ones, have no side
+  const plainAt = (/** @type {number} */ k) => ts.some((s) => s.a <= k && k < s.b && !special(s));
+  if (marks.some((b) => lo < b && b < hi) || (lo === hi && marks.includes(lo) && plainAt(lo - 1) && plainAt(lo))) throw new Error(MARK);
   // This run takes the new characters: the plain run holding position lo, else (on a border) the plain run ending at lo.
   const near = ts.filter((s) => s.a <= lo && lo <= s.b);
   const into = near.find((s) => lo < s.b && !special(s)) ?? near.find((s) => !special(s)) ?? (near.length ? undefined : ts[ts.length - 1]);
