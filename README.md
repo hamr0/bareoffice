@@ -23,10 +23,10 @@ No UI and no formatting tools. The frontier labs already do that well. This is t
 
 ## Quickstart
 
-Needs Node 22 or newer. TypeScript types are generated when the package is packed, so a git install has none. Install from GitHub:
+Needs Node 22 or newer. The npm package carries TypeScript types; a GitHub install has none.
 
 ```sh
-npm install github:hamr0/bareoffice
+npm install bareoffice
 ```
 
 ```js

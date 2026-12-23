@@ -32,8 +32,12 @@
     "prepack": "npm run build:types",
     "test": "node --test --experimental-test-coverage \"test/*.test.js\" && node examples/walk.js --no-bench",
     "walk": "node examples/walk.js",
-    "release-check": "npm run typecheck && npm run check:primitives && npm test && npm run walk",
+    "release-check": "npm run typecheck && npm run check:primitives && npm test",
     "prepublishOnly": "npm run release-check"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hamr0/bareoffice.git"
   },
   "license": "Apache-2.0",
   "devDependencies": {
