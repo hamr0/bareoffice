@@ -182,7 +182,7 @@ export function paragraphs(xml) {
   // Open AlternateContents, apart from `stack`: a stray or unclosed mc tag is ignored, never a refusal to read.
   /** @type {{first: number, branches: number, seen: boolean}[]} */ const alts = [];
   // Text moved away (<w:moveFrom>) is not read, like deleted text. Stray and unclosed tags are ignored too.
-  /** @type {number[]} */ const from = []; // open ones
+  /** @type {number[]} */ const openMoves = [];
   /** @type {[number, number][]} */ const moved = []; // closed ones, outermost only, in order
   /** @type {number[]} */ const twins = []; // +1 where a twin's paragraphs start, -1 after they end
   const holdsParagraph = () => {
@@ -210,9 +210,9 @@ export function paragraphs(xml) {
       const alt = alts[alts.length - 1];
       if (alt) alt.seen = false;
     } else if (t.startsWith('<w:moveFrom')) {
-      if (!t.endsWith('/>')) from.push(m.index);
+      if (!t.endsWith('/>')) openMoves.push(m.index);
     } else if (t === '</w:moveFrom>') {
-      const at = from.pop();
+      const at = openMoves.pop();
       if (at === undefined) continue;
       while (moved.length && moved[moved.length - 1][0] > at) moved.pop();
       moved.push([at, m.index]);
@@ -387,18 +387,18 @@ export function replaceText(xml, p, next) {
   const special = (/** @type {Seg} */ s) => !plain.has(/** @type {number} */ (s.tagStart));
   // no special character may be removed, and none may be written between two of them
   if (ts.some((s) => s.a < hi && s.b > lo && s.b > s.a && special(s))) throw new Error(SPECIAL);
-  // The anchor run takes the new characters: the plain run holding position lo, else (on a border) the plain run ending at lo.
+  // This run takes the new characters: the plain run holding position lo, else (on a border) the plain run ending at lo.
   const near = ts.filter((s) => s.a <= lo && lo <= s.b);
-  const anchor = near.find((s) => lo < s.b && !special(s)) ?? near.find((s) => !special(s)) ?? (near.length ? undefined : ts[ts.length - 1]);
-  if (!anchor || special(anchor)) throw new Error(SPECIAL);
+  const into = near.find((s) => lo < s.b && !special(s)) ?? near.find((s) => !special(s)) ?? (near.length ? undefined : ts[ts.length - 1]);
+  if (!into || special(into)) throw new Error(SPECIAL);
   let out = xml;
   for (const s of [...ts].reverse()) { // right to left, so earlier offsets stay valid
-    const touched = s === anchor || (s.a < hi && s.b > lo);
+    const touched = s === into || (s.a < hi && s.b > lo);
     if (!touched) continue;
     const keepL = Math.max(s.a, Math.min(s.b, lo)) - s.a; // decoded characters kept on the left
     const keepR = s.b - Math.min(s.b, Math.max(s.a, hi)); // ... and on the right
     const raw = xml.slice(s.innerStart, s.innerEnd);
-    const inner = raw.slice(0, rawIndex(raw, keepL)) + (s === anchor ? encode(repl) : '') + raw.slice(rawIndex(raw, s.text.length - keepR));
+    const inner = raw.slice(0, rawIndex(raw, keepL)) + (s === into ? encode(repl) : '') + raw.slice(rawIndex(raw, s.text.length - keepR));
     out = out.slice(0, s.innerStart) + inner + out.slice(s.innerEnd);
     const text = decode(inner);
     if (/^\s|\s$/.test(text)) {

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as docx from '../src/docx.js';
 import * as bo from '../src/index.js';
-import { A, bodyXml, docXml, miniDocx, refused, sandbox } from './helpers.js';
+import { A, FC, T, bodyXml, docXml, miniDocx, refused, sandbox } from './helpers.js';
 
 const { paragraphs, replaceText, deleteParagraph, insertAfter } = docx;
 
@@ -243,8 +243,6 @@ test('replace: a <w:t> that needs no xml:space keeps its tag as written', () => 
 });
 
 // D32: words around a special piece stay editable, and the new characters land in the plain run on the right side.
-const T = (t, rPr = '') => `<w:r>${rPr}<w:t xml:space="preserve">${t}</w:t></w:r>`;
-const FC = (type) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
 const FIELD = `${FC('begin')}<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>${FC('separate')}${T('7')}${FC('end')}`;
 const SIMPLE = `<w:fldSimple w:instr=" PAGE ">${T('7')}</w:fldSimple>`;
 const EMOJI = '<w:r><w:rPr><mc:AlternateContent><mc:Choice Requires="w16se"><w:rFonts w:hint="eastAsia"/></mc:Choice><mc:Fallback><w:rFonts w:eastAsia="Segoe UI Emoji"/></mc:Fallback></mc:AlternateContent></w:rPr>'

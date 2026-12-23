@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as bo from '../src/index.js';
 import { paragraphs, replaceText } from '../src/docx.js';
-import { A, sha, sandbox, fixture, refused, docXml, logPath, rawLines, filesUnder, miniDocx, bodyXml } from './helpers.js';
+import { A, sha, sandbox, fixture, refused, docXml, logPath, rawLines, filesUnder, miniDocx, bodyXml, texts } from './helpers.js';
 
 test('actor: required, a non-empty string, and never "unknown" (that name is reserved for outside lines)', () => {
   const { file } = sandbox(fixture('fixture'));
@@ -222,7 +222,6 @@ test('checkCite never throws on a malformed citation', () => {
 const para = (t, more = '') => `<w:p><w:r><w:t>${t}</w:t></w:r>${more}</w:p>`;
 const box = (inner) => `<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${inner}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`;
 const boxDoc = (inner) => sandbox(miniDocx(`${para('host', box(inner))}${para('tail')}`));
-const texts = (file) => paragraphs(docXml(file)).map((p) => p.text);
 
 test('insertAfter on a text box host, with the box\'s own words: the box keeps its ID and place, the new paragraph comes after it', () => {
   const { file } = boxDoc(para('same words'));

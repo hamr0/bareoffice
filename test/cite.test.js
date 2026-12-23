@@ -3,10 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as bo from '../src/index.js';
-import { A, sha, sandbox, fixture, refused, docXml, logLines, rawLines, logPath, miniDocx } from './helpers.js';
-import { paragraphs } from '../src/docx.js';
-
-const texts = (file) => paragraphs(docXml(file)).map((p) => p.text);
+import { A, sha, sandbox, fixture, refused, docXml, logLines, rawLines, logPath, miniDocx, texts } from './helpers.js';
 
 test('find: the chunks that hold the text, with their address and where the first match starts', () => {
   const { file } = sandbox(fixture('fixture'));

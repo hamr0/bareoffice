@@ -8,7 +8,7 @@ import * as bo from '../src/index.js';
 import { readZip, replaceEntry } from '../src/zip.js';
 import * as docx from '../src/docx.js';
 import {
-  A, sha, sandbox, docXml, logPath, logLines, fixture, refused, idOf, makeZip, bodyXml, miniDocx, good, patchCentral,
+  A, FC, T, sha, sandbox, docXml, logPath, logLines, fixture, refused, idOf, makeZip, bodyXml, miniDocx, good, patchCentral,
 } from './helpers.js';
 const { paragraphs, replaceText, loadDocx, insertAfter } = docx;
 const soundTags = (xml) => docx.soundTags(xml); // looked up per call, so one missing export fails only its own tests
@@ -425,28 +425,27 @@ for (const [name, inner] of Object.entries(HOSTILE_PPR)) {
 }
 
 // ---------------------------------------------------------------- 9. tracked changes block every edit (D33)
-const R = (t) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`;
 const P = (inner) => `<w:p>${inner}</w:p>`;
 const BY_WHO = 'w:author="a" w:date="2026-01-01T00:00:00Z"';
 const TRACKED = /the document has tracked changes that are not accepted or rejected yet: edit refused, settle them in Word first/;
 const mark = (n, inner) => (inner === undefined ? `<${n} w:id="9" ${BY_WHO}/>` : `<${n} w:id="9" ${BY_WHO}>${inner}</${n}>`);
-const inPPr = (x) => P(`<w:pPr>${x}</w:pPr>${R('other')}`);
-const inTable = (tblPr, trPr, tcPr) => `<w:tbl><w:tblPr>${tblPr}</w:tblPr><w:tblGrid><w:gridCol w:w="1"/></w:tblGrid><w:tr><w:trPr>${trPr}</w:trPr><w:tc><w:tcPr>${tcPr}</w:tcPr>${P(R('cell'))}</w:tc></w:tr></w:tbl>`;
+const inPPr = (x) => P(`<w:pPr>${x}</w:pPr>${T('other')}`);
+const inTable = (tblPr, trPr, tcPr) => `<w:tbl><w:tblPr>${tblPr}</w:tblPr><w:tblGrid><w:gridCol w:w="1"/></w:tblGrid><w:tr><w:trPr>${trPr}</w:trPr><w:tc><w:tcPr>${tcPr}</w:tcPr>${P(T('cell'))}</w:tc></w:tr></w:tbl>`;
 // one of each revision record, each away from the paragraph that is edited
 const REVISIONS = {
-  'w:ins': P(mark('w:ins', R('new'))),
+  'w:ins': P(mark('w:ins', T('new'))),
   'w:del': P(mark('w:del', '<w:r><w:delText>old</w:delText></w:r>')),
-  'w:moveFrom': P(mark('w:moveFrom', R('moved'))),
-  'w:moveTo': P(mark('w:moveTo', R('moved'))),
-  'w:moveFromRangeStart': P(`<w:moveFromRangeStart w:id="1" w:name="m" ${BY_WHO}/>${R('x')}`),
-  'w:moveFromRangeEnd': P(`<w:moveFromRangeEnd w:id="1"/>${R('x')}`),
-  'w:moveToRangeStart': P(`<w:moveToRangeStart w:id="1" w:name="m" ${BY_WHO}/>${R('x')}`),
-  'w:moveToRangeEnd': P(`<w:moveToRangeEnd w:id="1"/>${R('x')}`),
+  'w:moveFrom': P(mark('w:moveFrom', T('moved'))),
+  'w:moveTo': P(mark('w:moveTo', T('moved'))),
+  'w:moveFromRangeStart': P(`<w:moveFromRangeStart w:id="1" w:name="m" ${BY_WHO}/>${T('x')}`),
+  'w:moveFromRangeEnd': P(`<w:moveFromRangeEnd w:id="1"/>${T('x')}`),
+  'w:moveToRangeStart': P(`<w:moveToRangeStart w:id="1" w:name="m" ${BY_WHO}/>${T('x')}`),
+  'w:moveToRangeEnd': P(`<w:moveToRangeEnd w:id="1"/>${T('x')}`),
   'w:pPrChange': inPPr(mark('w:pPrChange', '<w:pPr/>')),
   'w:rPrChange': P(`<w:r><w:rPr>${mark('w:rPrChange', '<w:rPr/>')}</w:rPr><w:t>x</w:t></w:r>`),
   'w:sectPrChange': inPPr(`<w:sectPr>${mark('w:sectPrChange', '<w:sectPr/>')}</w:sectPr>`),
   'w:tblPrChange': inTable(mark('w:tblPrChange', '<w:tblPr/>'), '', ''),
-  'w:tblPrExChange': `<w:tbl><w:tr><w:tblPrEx>${mark('w:tblPrExChange', '<w:tblPrEx/>')}</w:tblPrEx><w:tc>${P(R('c'))}</w:tc></w:tr></w:tbl>`,
+  'w:tblPrExChange': `<w:tbl><w:tr><w:tblPrEx>${mark('w:tblPrExChange', '<w:tblPrEx/>')}</w:tblPrEx><w:tc>${P(T('c'))}</w:tc></w:tr></w:tbl>`,
   'w:tblGridChange': '<w:tbl><w:tblGrid><w:tblGridChange w:id="1"><w:tblGrid/></w:tblGridChange></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>',
   'w:trPrChange': inTable('', mark('w:trPrChange', '<w:trPr/>'), ''),
   'w:tcPrChange': inTable('', '', mark('w:tcPrChange', '<w:tcPr/>')),
@@ -456,20 +455,20 @@ const REVISIONS = {
   'w:cellMerge': inTable('', '', mark('w:cellMerge')),
   'an inserted table row': inTable('', mark('w:ins'), ''),
   'an inserted paragraph mark': inPPr(`<w:rPr>${mark('w:ins')}</w:rPr>`),
-  'w:customXmlInsRangeStart': P(`<w:customXmlInsRangeStart w:id="1" ${BY_WHO}/>${R('x')}`),
-  'w:customXmlInsRangeEnd': P(`<w:customXmlInsRangeEnd w:id="1"/>${R('x')}`),
-  'w:customXmlDelRangeStart': P(`<w:customXmlDelRangeStart w:id="1" ${BY_WHO}/>${R('x')}`),
-  'w:customXmlDelRangeEnd': P(`<w:customXmlDelRangeEnd w:id="1"/>${R('x')}`),
-  'w:customXmlMoveFromRangeStart': P(`<w:customXmlMoveFromRangeStart w:id="1" ${BY_WHO}/>${R('x')}`),
-  'w:customXmlMoveFromRangeEnd': P(`<w:customXmlMoveFromRangeEnd w:id="1"/>${R('x')}`),
-  'w:customXmlMoveToRangeStart': P(`<w:customXmlMoveToRangeStart w:id="1" ${BY_WHO}/>${R('x')}`),
-  'w:customXmlMoveToRangeEnd': P(`<w:customXmlMoveToRangeEnd w:id="1"/>${R('x')}`),
-  'w14:conflictIns': P(mark('w14:conflictIns', R('x'))),
-  'w14:conflictDel': P(mark('w14:conflictDel', R('x'))),
+  'w:customXmlInsRangeStart': P(`<w:customXmlInsRangeStart w:id="1" ${BY_WHO}/>${T('x')}`),
+  'w:customXmlInsRangeEnd': P(`<w:customXmlInsRangeEnd w:id="1"/>${T('x')}`),
+  'w:customXmlDelRangeStart': P(`<w:customXmlDelRangeStart w:id="1" ${BY_WHO}/>${T('x')}`),
+  'w:customXmlDelRangeEnd': P(`<w:customXmlDelRangeEnd w:id="1"/>${T('x')}`),
+  'w:customXmlMoveFromRangeStart': P(`<w:customXmlMoveFromRangeStart w:id="1" ${BY_WHO}/>${T('x')}`),
+  'w:customXmlMoveFromRangeEnd': P(`<w:customXmlMoveFromRangeEnd w:id="1"/>${T('x')}`),
+  'w:customXmlMoveToRangeStart': P(`<w:customXmlMoveToRangeStart w:id="1" ${BY_WHO}/>${T('x')}`),
+  'w:customXmlMoveToRangeEnd': P(`<w:customXmlMoveToRangeEnd w:id="1"/>${T('x')}`),
+  'w14:conflictIns': P(mark('w14:conflictIns', T('x'))),
+  'w14:conflictDel': P(mark('w14:conflictDel', T('x'))),
 };
 for (const [name, rec] of Object.entries(REVISIONS)) {
   test(`refuse: every edit of a document with an outstanding ${name}; reading it works`, () => {
-    const { file } = sandbox(miniDocx(`${P(R('hello'))}${rec}`));
+    const { file } = sandbox(miniDocx(`${P(T('hello'))}${rec}`));
     const doc = bo.open(file, A);
     const id = doc.ids[0].id;
     for (const op of FOUR_OPS) refused(file, () => bo.edit(doc, { ...op, chunk: id }, A), TRACKED);
@@ -482,7 +481,7 @@ for (const [name, rec] of Object.entries(REVISIONS)) {
 
 test('Track Changes merely switched on, nothing outstanding: every edit works', () => {
   const settings = [{ name: 'word/settings.xml', data: Buffer.from('<w:settings xmlns:w="u"><w:trackRevisions/></w:settings>') }];
-  const { file } = sandbox(miniDocx(`${P(R('hello'))}${P(R('two'))}`, {}, settings));
+  const { file } = sandbox(miniDocx(`${P(T('hello'))}${P(T('two'))}`, {}, settings));
   const doc = bo.open(file, A);
   bo.edit(doc, { op: 'replace', chunk: doc.ids[0].id, text: 'bye' }, A);
   bo.edit(doc, { op: 'insertAfter', chunk: doc.ids[0].id, text: 'x' }, A);
@@ -492,8 +491,8 @@ test('Track Changes merely switched on, nothing outstanding: every edit works', 
 });
 
 test('text moved away (w:moveFrom) is not part of the reading: find and cite never see it', () => {
-  const from = mark('w:moveFrom', `${R('Pay in thirty days.')}<w:r><w:tab/><w:br/></w:r>`);
-  const { file } = sandbox(miniDocx(`${P(`${from}${R('Other text.')}`)}${P(mark('w:moveTo', R('Pay in thirty days.')))}${mark('w:moveFrom', P(R('whole paragraph gone')))}`));
+  const from = mark('w:moveFrom', `${T('Pay in thirty days.')}<w:r><w:tab/><w:br/></w:r>`);
+  const { file } = sandbox(miniDocx(`${P(`${from}${T('Other text.')}`)}${P(mark('w:moveTo', T('Pay in thirty days.')))}${mark('w:moveFrom', P(T('whole paragraph gone')))}`));
   const doc = bo.open(file, A);
   assert.deepEqual(paragraphs(docXml(file)).map((p) => p.text), ['Other text.', 'Pay in thirty days.', '']);
   assert.deepEqual(bo.find(doc, 'thirty').map((h) => h.chunk), [doc.ids[1].id]);
@@ -506,7 +505,6 @@ test('text moved away (w:moveFrom) is not part of the reading: find and cite nev
 const SPECIAL = /the change touches text that Word fills in or keeps in a special form \(a field, a form box, an emoji\): replace refused/;
 const INSERT_LOCKED = /the new paragraph would land inside a field or a special content control: insert refused/;
 const DELETE_LOCKED = /paragraph is part of a field or a special content control: delete refused/;
-const FC = (type, extra = '') => `<w:r><w:fldChar w:fldCharType="${type}"${extra ? `>${extra}</w:fldChar>` : '/>'}</w:r>`;
 const INSTR = (s) => `<w:r><w:instrText xml:space="preserve"> ${s} </w:instrText></w:r>`;
 const FIELD = (result, code = 'PAGE') => `${FC('begin')}${INSTR(code)}${FC('separate')}${result}${FC('end')}`;
 const SDT = (pr, content) => `<w:sdt><w:sdtPr>${pr}</w:sdtPr><w:sdtEndPr/><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
@@ -525,29 +523,29 @@ const FORMS = {
 
 // [name, the paragraph, the text it reads as, a new text that touches the special piece]
 const TOUCHED = [
-  ['the end of a paragraph that ends in a field (the reproduced blocker)', `${R('This is page ')}${FIELD(R('1'))}`, 'This is page 1', 'This is page 1 of the CONTRACT.'],
-  ['a field result', `${R('page ')}${FIELD(R('12'))}${R(' end')}`, 'page 12 end', 'page 13 end'],
-  ['the start of a paragraph that starts with a field', `${FIELD(R('1'))}${R(' end')}`, '1 end', 'x1 end'],
-  ['the border between two runs of one field result', `${FIELD(`${R('ab')}${R('cd')}`)}`, 'abcd', 'abXcd'],
-  ['a removal that runs from plain text into a field', `${R('page ')}${FIELD(R('12'))}`, 'page 12', 'pag'],
-  ['a w:fldSimple', `${R('on ')}<w:fldSimple w:instr=" DATE ">${R('1 May')}</w:fldSimple>`, 'on 1 May', 'on 2 May'],
-  ['a form box (FORMTEXT)', `${R('name ')}${FC('begin', '<w:ffData><w:textInput/></w:ffData>')}${INSTR('FORMTEXT')}${FC('separate')}${R('Ann')}${FC('end')}`, 'name Ann', 'name Bob'],
-  ['text kept in an AlternateContent', `${R('hi ')}<mc:AlternateContent><mc:Choice Requires="wps">${R('ten')}</mc:Choice></mc:AlternateContent>`, 'hi ten', 'hi six'],
-  ['a ruby base', `<w:r><w:ruby><w:rt>${R('r')}</w:rt><w:rubyBase>${R('base')}</w:rubyBase></w:ruby></w:r>`, 'rbase', 'rbasf'],
-  ['a customXml element', `<w:customXml w:element="a">${R('abc')}</w:customXml>`, 'abc', 'abd'],
-  ['a container nothing knows', `<w:r><w:pict><w:new>${R('abc')}</w:new></w:pict></w:r>`, 'abc', 'abd'],
-  ['a wrapper sdt inside a w:fldSimple', `<w:fldSimple w:instr="x">${SDT('<w:richText/>', R('abc'))}</w:fldSimple>`, 'abc', 'abd'],
-  ['a field that never ends', `${R('a ')}${FC('begin')}${R('bc')}`, 'a bc', 'a bd'],
-  ['text before a field end with no begin', `${R('ab')}${FC('end')}${R('cd')}`, 'abcd', 'aXcd'],
-  ['a fldChar of an unknown type', `${R('ab')}${FC('odd')}${R('cd')}`, 'abcd', 'aXcd'],
+  ['the end of a paragraph that ends in a field (the reproduced blocker)', `${T('This is page ')}${FIELD(T('1'))}`, 'This is page 1', 'This is page 1 of the CONTRACT.'],
+  ['a field result', `${T('page ')}${FIELD(T('12'))}${T(' end')}`, 'page 12 end', 'page 13 end'],
+  ['the start of a paragraph that starts with a field', `${FIELD(T('1'))}${T(' end')}`, '1 end', 'x1 end'],
+  ['the border between two runs of one field result', `${FIELD(`${T('ab')}${T('cd')}`)}`, 'abcd', 'abXcd'],
+  ['a removal that runs from plain text into a field', `${T('page ')}${FIELD(T('12'))}`, 'page 12', 'pag'],
+  ['a w:fldSimple', `${T('on ')}<w:fldSimple w:instr=" DATE ">${T('1 May')}</w:fldSimple>`, 'on 1 May', 'on 2 May'],
+  ['a form box (FORMTEXT)', `${T('name ')}${FC('begin', '<w:ffData><w:textInput/></w:ffData>')}${INSTR('FORMTEXT')}${FC('separate')}${T('Ann')}${FC('end')}`, 'name Ann', 'name Bob'],
+  ['text kept in an AlternateContent', `${T('hi ')}<mc:AlternateContent><mc:Choice Requires="wps">${T('ten')}</mc:Choice></mc:AlternateContent>`, 'hi ten', 'hi six'],
+  ['a ruby base', `<w:r><w:ruby><w:rt>${T('r')}</w:rt><w:rubyBase>${T('base')}</w:rubyBase></w:ruby></w:r>`, 'rbase', 'rbasf'],
+  ['a customXml element', `<w:customXml w:element="a">${T('abc')}</w:customXml>`, 'abc', 'abd'],
+  ['a container nothing knows', `<w:r><w:pict><w:new>${T('abc')}</w:new></w:pict></w:r>`, 'abc', 'abd'],
+  ['a wrapper sdt inside a w:fldSimple', `<w:fldSimple w:instr="x">${SDT('<w:richText/>', T('abc'))}</w:fldSimple>`, 'abc', 'abd'],
+  ['a field that never ends', `${T('a ')}${FC('begin')}${T('bc')}`, 'a bc', 'a bd'],
+  ['text before a field end with no begin', `${T('ab')}${FC('end')}${T('cd')}`, 'abcd', 'aXcd'],
+  ['a fldChar of an unknown type', `${T('ab')}${FC('odd')}${T('cd')}`, 'abcd', 'aXcd'],
   ['an empty field result at the only place to write', `${FIELD('<w:r><w:t></w:t></w:r>')}`, '', 'x'],
-  ...Object.entries(FORMS).map(([n, pr]) => [`a content control with ${n}`, `${R('a ')}${SDT(pr, R('val'))}`, 'a val', 'a vax']),
-  ['a form control inside a wrapper control', SDT('<w:richText/>', SDT('<w:date/>', R('May'))), 'May', 'June'],
-  ['a wrapper control inside a form control', SDT('<w:date/>', SDT('<w:richText/>', R('May'))), 'May', 'June'],
+  ...Object.entries(FORMS).map(([n, pr]) => [`a content control with ${n}`, `${T('a ')}${SDT(pr, T('val'))}`, 'a val', 'a vax']),
+  ['a form control inside a wrapper control', SDT('<w:richText/>', SDT('<w:date/>', T('May'))), 'May', 'June'],
+  ['a wrapper control inside a form control', SDT('<w:date/>', SDT('<w:richText/>', T('May'))), 'May', 'June'],
 ];
 for (const [name, inner, was, next] of TOUCHED) {
   test(`refuse: replace that touches ${name}`, () => {
-    const { file } = sandbox(miniDocx(`${P(inner)}${P(R('tail'))}`));
+    const { file } = sandbox(miniDocx(`${P(inner)}${P(T('tail'))}`));
     const doc = bo.open(file, A);
     assert.equal(paragraphs(docXml(file))[0].text, was);
     refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[0].id, text: next }, A), SPECIAL);
@@ -555,8 +553,8 @@ for (const [name, inner, was, next] of TOUCHED) {
 }
 
 test('refuse: replace of a paragraph inside a field that spans paragraphs, or inside a form content control', () => {
-  const toc = `${P(`${FC('begin')}${INSTR('TOC')}${FC('separate')}${R('Contents one')}`)}${P(R('Contents two'))}${P(`${R('last')}${FC('end')}`)}`;
-  const body = `${toc}${SDT('<w:date/>', P(R('May')))}<w:tbl><w:tr>${SDT('<w:lock w:val="contentLocked"/>', `<w:tc>${P(R('locked cell'))}</w:tc>`)}</w:tr></w:tbl>${P(R('tail'))}`;
+  const toc = `${P(`${FC('begin')}${INSTR('TOC')}${FC('separate')}${T('Contents one')}`)}${P(T('Contents two'))}${P(`${T('last')}${FC('end')}`)}`;
+  const body = `${toc}${SDT('<w:date/>', P(T('May')))}<w:tbl><w:tr>${SDT('<w:lock w:val="contentLocked"/>', `<w:tc>${P(T('locked cell'))}</w:tc>`)}</w:tr></w:tbl>${P(T('tail'))}`;
   const { file } = sandbox(miniDocx(body));
   const doc = bo.open(file, A);
   for (const i of [0, 1, 2, 3, 4]) {
@@ -572,7 +570,7 @@ test('refuse: an empty paragraph inside a field or a form content control takes 
 });
 
 test('insert and delete around a field that spans paragraphs', () => {
-  const body = `${P(R('before'))}${P(`${FC('begin')}${INSTR('TOC')}${FC('separate')}${R('one')}`)}${P(R('two'))}${P(`${R('three')}${FC('end')}`)}${P(`${R('whole ')}${FIELD(R('1'))}`)}`;
+  const body = `${P(T('before'))}${P(`${FC('begin')}${INSTR('TOC')}${FC('separate')}${T('one')}`)}${P(T('two'))}${P(`${T('three')}${FC('end')}`)}${P(`${T('whole ')}${FIELD(T('1'))}`)}`;
   const { file } = sandbox(miniDocx(body));
   const doc = bo.open(file, A);
   const [before, first, mid, last, whole] = doc.ids.map((x) => x.id);
@@ -589,7 +587,7 @@ test('insert and delete around a field that spans paragraphs', () => {
 
 test('refuse: delete or insert where a field is unbalanced', () => {
   // a paragraph that closes one field and opens the next; a stray end; a begin that never ends
-  const two = `${P(FC('begin'))}${P(`${FC('end')}${FC('begin')}`)}${P(FC('end'))}${P(`${R('stray')}${FC('end')}`)}${P(`${R('open')}${FC('begin')}`)}${P(R('after'))}`;
+  const two = `${P(FC('begin'))}${P(`${FC('end')}${FC('begin')}`)}${P(FC('end'))}${P(`${T('stray')}${FC('end')}`)}${P(`${T('open')}${FC('begin')}`)}${P(T('after'))}`;
   const { file } = sandbox(miniDocx(two));
   const doc = bo.open(file, A);
   for (const i of [0, 1, 2, 3, 4, 5]) refused(file, () => bo.edit(doc, { op: 'delete', chunk: doc.ids[i].id }, A), DELETE_LOCKED);
@@ -598,7 +596,7 @@ test('refuse: delete or insert where a field is unbalanced', () => {
 });
 
 test('insert and delete in a form content control around whole paragraphs; a wrapper one is editable', () => {
-  const body = `${P(R('a'))}${SDT(FORMS['a docPart gallery'], `${P(R('one'))}${P(R('two'))}`)}${SDT('<w:id w:val="1"/><w:tag w:val="goog_rdk_0"/>', P(R('wrapped')))}`;
+  const body = `${P(T('a'))}${SDT(FORMS['a docPart gallery'], `${P(T('one'))}${P(T('two'))}`)}${SDT('<w:id w:val="1"/><w:tag w:val="goog_rdk_0"/>', P(T('wrapped')))}`;
   const { file } = sandbox(miniDocx(body));
   const doc = bo.open(file, A);
   const [a, one, two, wrapped] = doc.ids.map((x) => x.id);
@@ -617,18 +615,18 @@ test('insert and delete in a form content control around whole paragraphs; a wra
 const REFUSED = /refused/;
 const HOSTILE_SPECIAL = {
   'many field begins, never ended': rep(FC('begin'), N),
-  'many field ends and texts': rep(`${R('a')}${FC('end')}`, N),
+  'many field ends and texts': rep(`${T('a')}${FC('end')}`, N),
   'many fields nested': rep(FC('begin'), N) + rep(FC('end'), N),
-  'deeply nested content controls': rep('<w:sdt><w:sdtContent>', N) + R('a') + rep('</w:sdtContent></w:sdt>', N),
-  'deeply nested hyperlinks, then many texts': rep('<w:hyperlink>', N) + rep(R('a'), N) + rep('</w:hyperlink>', N),
+  'deeply nested content controls': rep('<w:sdt><w:sdtContent>', N) + T('a') + rep('</w:sdtContent></w:sdt>', N),
+  'deeply nested hyperlinks, then many texts': rep('<w:hyperlink>', N) + rep(T('a'), N) + rep('</w:hyperlink>', N),
   'many open tags, then many close tags that match none': rep('<w:a>', N) + rep('</w:b>', N),
-  'many tabs in moveFrom that never closes': rep('<w:moveFrom >', N) + R('a'),
-  'many moveFrom ranges': rep('<w:moveFrom></w:moveFrom>', N) + rep(R('a'), N),
-  'deeply nested moveFrom': rep('<w:moveFrom>', N) + R('a') + rep('</w:moveFrom>', N),
+  'many tabs in moveFrom that never closes': rep('<w:moveFrom >', N) + T('a'),
+  'many moveFrom ranges': rep('<w:moveFrom></w:moveFrom>', N) + rep(T('a'), N),
+  'deeply nested moveFrom': rep('<w:moveFrom>', N) + T('a') + rep('</w:moveFrom>', N),
 };
 for (const [name, inner] of Object.entries(HOSTILE_SPECIAL)) {
   test(`refuse: hostile xml, ${name}, is edited or refused in linear time`, () => {
-    const xml = bodyXml(`${P(inner)}${P(R('z'))}`);
+    const xml = bodyXml(`${P(inner)}${P(T('z'))}`);
     const ms = cpuMs(() => {
       const ps = paragraphs(xml);
       // one character appended: rewriting every run of a huge paragraph is its own known slowness (D28)

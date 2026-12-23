@@ -17,6 +17,10 @@ export const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'bo-'));
 const noModes = process.getuid?.() === 0 ? 'root ignores file modes' : process.platform === 'win32' ? 'Windows has no POSIX file modes (chmod is a no-op)' : '';
 export const skipRoot = noModes ? { skip: noModes } : {};
 
+/** One run of typed text, and one field character (`extra`: what it holds, such as <w:ffData>). */
+export const T = (t, rPr = '') => `<w:r>${rPr}<w:t xml:space="preserve">${t}</w:t></w:r>`;
+export const FC = (type, extra = '') => `<w:r><w:fldChar w:fldCharType="${type}"${extra ? `>${extra}</w:fldChar>` : '/>'}</w:r>`;
+
 /** A fresh store + a private copy of a file (or raw bytes) to work on. */
 export function sandbox(src, name = 'doc.docx') {
   const dir = tmp();
@@ -30,6 +34,8 @@ export const docXml = (file) => {
   const z = readZip(fs.readFileSync(file));
   return entryData(z.entries.find((e) => e.name === 'word/document.xml')).toString('utf8');
 };
+/** The text of every paragraph. */
+export const texts = (file) => paragraphs(docXml(file)).map((p) => p.text);
 /** Where the ledger of `file` must be: computed here from the spec, not by src/store.js. A drive letter becomes a folder (`C:\x` -> `C/x`). */
 export const logPath = (file) => path.join(process.env.BAREOFFICE_HOME, `${fs.realpathSync(file).replace(/^([A-Za-z]):/, '$1')}.jsonl`);
 /** The ledger as written: [{signed, sig, text}, ...]. */
