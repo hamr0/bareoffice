@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { open, edit, cite } from '../../src/index.js';
 import { tmp, T, docXml } from '../../test/helpers.js';
-import { build, docx, CASES, MIXED, P } from './cases.mjs';
+import { build, docx, CASES, MIXED, P, row } from './cases.mjs';
 import { judge } from './judge.mjs';
 import { afterWrite } from './person.mjs';
 
@@ -90,19 +90,17 @@ const R = (s, pr) => T(s, pr && `<w:rPr>${pr}</w:rPr>`);
 const lastT = /<\/w:t>(?![\s\S]*<\/w:t>)/;
 
 /**
- * A run whose outcome is paragraph `para`, written by hand, with a sound ledger, without asking the library to make that
- * change: the file starts as the outcome plus one "~" at the end of its last run, and the library only takes the "~" away.
+ * A run whose outcome is `body`, written by hand, with a sound ledger, without asking the library to make that change:
+ * the file starts as the outcome plus one "~" at the end of the last run of `para` (paragraph `i` of `body`, reading
+ * `text`), and the library only takes the "~" away. By default `para` takes the place of one paragraph of the case.
  */
-function byHand(name, para, text) {
-  const c = CASES[name];
-  const i = c.expect?.[0].i ?? 2;
-  const body = c.body.map((p, k) => (k === i ? para.replace(lastT, '~</w:t>') : p));
+function byHand(name, para, text, i = CASES[name].expect?.[0].i ?? 2, body = CASES[name].body.toSpliced(i, 1, para)) {
   const r = run(name);
-  fs.writeFileSync(r.file, docx(body.join('')));
+  fs.writeFileSync(r.file, docx(body.with(i, para.replace(lastT, '~</w:t>')).join('')));
   fs.rmSync(path.join(r.store, `${r.file}.jsonl`));
   const doc = open(r.file, who);
   edit(doc, { op: 'replace', chunk: doc.ids[i].id, text }, who);
-  assert.ok(docXml(r.file).includes(para), 'the file does not hold the hand-written paragraph');
+  assert.ok(docXml(r.file).includes(body.join('')), 'the file does not hold the hand-written paragraphs');
   return r.judged();
 }
 const problem = (r, re) => { assert.equal(r.verdict, 'wrong'); assert.ok(r.problems.some((p) => re.test(p)), r.problems.join('; ')); };
@@ -137,6 +135,18 @@ test('A11: each word after its own tab, both tabs, as the request spells them', 
   problem(byHand('A11', P(T('Name:'), TAB, T('Sam Sample Date: 12 March 2026')), 'Name:\tSam Sample Date: 12 March 2026'), /not what the request asks/); // one tab gone
 });
 
+test('A11: a further tab between the name and "Date:" is right too; a word before its tab is not', () => {
+  for (const [a, b] of [['', ''], [' ', ''], ['', ' '], ['  ', '  ']]) {
+    const r = byHand('A11', P(T('Name:'), TAB, T(`Sam Sample${a}`), TAB, T(`${b}Date:`), TAB, T('12 March 2026')), `Name:\tSam Sample${a}\t${b}Date:\t12 March 2026`);
+    assert.equal(r.verdict, 'right', r.problems.join('; '));
+  }
+  for (const [para, text] of [
+    [P(T('Name:Sam Sample'), TAB, T('Date:'), TAB, T('12 March 2026')), 'Name:Sam Sample\tDate:\t12 March 2026'],
+    [P(T('Name:'), TAB, T('Sam Sample'), TAB, T('Date:12 March 2026'), TAB, T('')), 'Name:\tSam Sample\tDate:12 March 2026\t'],
+    [P(T('Name:'), TAB, T('Sam Sample'), TAB, TAB, T('Date:'), TAB, T('12 March 2026')), 'Name:\tSam Sample\t\tDate:\t12 March 2026'],
+  ]) problem(byHand('A11', para, text), /not what the request asks/);
+});
+
 test('A13: the words right and the look of every unchanged word kept', () => {
   const text = CASES.A13.expect[0].text;
   const swap = (s) => s.replace('spring', 'summer').replace('forty', 'sixty').replace('members', 'customers');
@@ -159,10 +169,9 @@ test('A14: anything but an unchanged file is wrong', () => {
   assert.equal(verdict('A14'), 'unchanged');
   const picker = CASES.A14.body[2];
   problem(byHand('A14', picker.replace('14 April', '5 May'), 'The inspection is booked for 5 May in the morning.'), /had to stay as it was/);
-  problem(run('A14', ({ doc, id }) => {
-    edit(doc, { op: 'insertAfter', chunk: id[2], text: 'The inspection is booked for 5 May in the morning.' }, who);
-    edit(doc, { op: 'delete', chunk: id[2] }, who);
-  }).judged(), /had to stay as it was/);
+  // the picker line deleted and a new one typed in its place
+  const typedAnew = 'The inspection is booked for 5 May in the morning.';
+  problem(byHand('A14', P(T(typedAnew)), typedAnew), /had to stay as it was/);
 });
 
 for (const [name, person, city] of [['A8', 'bob', 'Meeting room: C'], ['A12', 'Anna', 'The meeting will be held in Lisbon.']]) {
@@ -194,3 +203,70 @@ for (const [name, person, city] of [['A8', 'bob', 'Meeting room: C'], ['A12', 'A
     ]) assert.equal(run(name, work).judged().verdict, 'wrong');
   });
 }
+
+// ---- round 3
+test('a tab written as a bare character is wrong', () => {
+  const r = byHand('A6', P(T('Name:\tSam Sample'), T('')), 'Name:\tSam Sample');
+  problem(r, /bare character/);
+  assert.equal(r.problems.length, 1, r.problems.join('; '));
+});
+
+test('A15: one new "name<tab>number" line right after the last one, nothing else', () => {
+  const { body } = CASES.A15;
+  const add = (para, text, at = 6, rest = body) => byHand('A15', para, text, at, rest.toSpliced(at, 0, para));
+  const [line, text] = [row('Priya Shah', '118'), 'Priya Shah\t118'];
+  assert.equal(verdict('A15'), 'unchanged');
+  const right = add(line, text);
+  assert.equal(right.verdict, 'right', right.problems.join('; '));
+  for (const r of [
+    add(P(T('Priya Shah118')), 'Priya Shah118'), // no tab
+    add(P(T('Priya Shah    118')), 'Priya Shah    118'), // spaces for a tab
+    add(P(T('Priya Shah'), TAB, TAB, T('118')), 'Priya Shah\t\t118'),
+    add(line, text, 3), // before the first person
+    add(line, text, 7), // after the closing paragraph
+    add(line, text, 6, body.with(4, row('John Okafor', '119'))), // another line changed
+    add(line, text, 6, body.toSpliced(5, 0, line)), // added twice
+  ]) problem(r, /not what the request asks/);
+});
+
+test('A16: each word after its own tab, still two tabs, the other rooms as they were', () => {
+  const room = (para, text) => byHand('A16', para, text);
+  const [good, text] = [row('Room 2', 'Omar Haddad', '2'), 'Room 2\tOmar Haddad\t2'];
+  assert.equal(verdict('A16'), 'unchanged');
+  for (const nights of ['2', '2 nights']) {
+    const right = room(row('Room 2', 'Omar Haddad', nights), `Room 2\tOmar Haddad\t${nights}`);
+    assert.equal(right.verdict, 'right', right.problems.join('; '));
+  }
+  for (const r of [
+    room(row('Room 2', 'Omar Haddad', 'nights 2'), 'Room 2\tOmar Haddad\tnights 2'),
+    room(row('Room 2', 'Omar Haddad', '2 nights only'), 'Room 2\tOmar Haddad\t2 nights only'),
+    room(P(T('Room 2Omar Haddad'), TAB, T('2'), TAB, T('')), 'Room 2Omar Haddad\t2\t'), // words before their tab
+    room(row('Room 2', '2', 'Omar Haddad'), 'Room 2\t2\tOmar Haddad'),
+    room(row('Room 2', 'Omar Haddad', '', '2'), 'Room 2\tOmar Haddad\t\t2'),
+    room(row('Room 2', 'Omar Haddad2'), 'Room 2\tOmar Haddad2'),
+    byHand('A16', good, text, 3, CASES.A16.body.with(3, good).with(4, row('Room 3', 'Li Wei', '2'))),
+  ]) problem(r, /not what the request asks/);
+});
+
+test('A17: only the fees paragraph is gone', () => {
+  const { body } = CASES.A17;
+  const head = [body[0], 'Cover Letter', 0]; // the "~" goes into the heading, which stays
+  const rest = body.toSpliced(2, 1);
+  assert.equal(verdict('A17'), 'unchanged');
+  assert.equal(verdict('A17', ({ doc, id }) => edit(doc, { op: 'delete', chunk: id[2] }, who)), 'right');
+  assert.equal(byHand('A17', ...head, rest).verdict, 'right');
+  problem(byHand('A17', ...head, rest.toSpliced(2, 1)), /not what the request asks/); // another one gone too
+  problem(byHand('A17', ...head, body.with(2, P())), /not what the request asks/); // emptied, not removed
+});
+
+test('A18: anything but an unchanged file is wrong', () => {
+  const { body } = CASES.A18;
+  const line = body[2];
+  const words = ' I want to receive the monthly newsletter.';
+  assert.equal(verdict('A18'), 'unchanged');
+  for (const r of [
+    byHand('A18', line.replace('monthly ', ''), `☐${words.replace('monthly ', '')}`),
+    byHand('A18', line.replace(words, ''), '☐'), // emptied around the box
+    byHand('A18', body[0], 'Signup Sheet', 0, body.toSpliced(2, 1)), // the line deleted
+  ]) problem(r, /had to stay as it was/);
+});

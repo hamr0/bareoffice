@@ -48,10 +48,14 @@ function noted(now, want, name) {
   return added(a, b) && named.test(b) && !named.test(a) ? b : null;
 }
 
+/** What each <w:t> holds. */
+const typed = (xml) => [...xml.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((m) => m[1]);
+const bareTabs = (xml) => typed(xml).join('').match(/\t|&#0*9;|&#x0*9;/g)?.length ?? 0;
+
 /** The run properties of each character of a paragraph. */
 const looks = (xml) => [...xml.matchAll(/<w:r[\s>][\s\S]*?<\/w:r>/g)].flatMap(([r]) => {
   const pr = /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(r)?.[0] ?? '';
-  return [...r.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].flatMap((m) => [...m[1]].map((ch) => ({ ch, pr })));
+  return typed(r).flatMap((s) => [...s].map((ch) => ({ ch, pr })));
 });
 function lookKept(before, after, words) {
   const part = (xml) => { const l = looks(xml); const at = l.map((x) => x.ch).join('').indexOf(words); return at < 0 ? null : l.slice(at, at + words.length).map((x) => x.pr); };
@@ -74,6 +78,7 @@ export function judge(dir) {
   try {
     now = read(after);
     if (!soundTags(now.xml)) problems.push('document.xml tags are not sound');
+    if (bareTabs(now.xml) > bareTabs(orig.xml)) problems.push('a tab written as a bare character');
     for (const e of now.zip.entries) entryData(e);
     const other = (z) => show(z.entries.filter((e) => e.name !== DOC_XML).map((e) => [e.name, sha(entryData(e))]));
     if (other(now.zip) !== other(orig.zip)) problems.push('a part other than document.xml changed');

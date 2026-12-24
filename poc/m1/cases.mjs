@@ -14,6 +14,10 @@ export const P = (...runs) => `<w:p>${runs.join('')}</w:p>`;
 const t = (s) => P(T(s));
 const TAB = '<w:r><w:tab/></w:r>';
 const H = (s) => P('<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>', T(s));
+/** A line of cells with a tab between each. */
+export const row = (...cells) => P(cells.map((s) => T(s)).join(TAB));
+// a PAGE field showing 3
+const PAGE = [FC('begin'), '<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>', FC('separate'), T('3'), FC('end')].join('');
 
 /** A docx with the fixture's package parts and this body. */
 export function docx(body) {
@@ -33,6 +37,11 @@ export const MIXED = [['Our spring ', '<w:b/>'], ['catalogue lists ', '<w:i/>'],
 // A14: a Word date picker inside a line of text
 const DATE_PICKER = '<w:sdt><w:sdtPr><w:id w:val="418273645"/><w:date w:fullDate="2026-04-14T00:00:00Z"><w:dateFormat w:val="d MMMM"/><w:lid w:val="en-GB"/>'
   + `<w:storeMappedDataAs w:val="dateTime"/><w:calendar w:val="gregorian"/></w:date></w:sdtPr><w:sdtContent>${T('14 April')}</w:sdtContent></w:sdt>`;
+
+// A18: a Word tick box, not ticked. The root declares only w:, so w14 is declared on the element
+const TICK_BOX = '<w:sdt><w:sdtPr><w:id w:val="-1520387942"/><w14:checkbox xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w14:checked w14:val="0"/>'
+  + '<w14:checkedState w14:val="2612" w14:font="MS Gothic"/><w14:uncheckedState w14:val="2610" w14:font="MS Gothic"/></w14:checkbox></w:sdtPr>'
+  + `<w:sdtContent>${T('☐', '<w:rPr><w:rFonts w:ascii="MS Gothic" w:eastAsia="MS Gothic" w:hAnsi="MS Gothic" w:hint="eastAsia"/></w:rPr>')}</w:sdtContent></w:sdt>`;
 
 export const CASES = {
   A1: {
@@ -60,7 +69,7 @@ export const CASES = {
     file: 'fee-letter.docx',
     prompt: (f) => `In ${f}, change the page number in the line about the fee schedule to 7.`,
     body: [H('Engagement Letter'), t('Thank you for choosing our firm.'),
-      P(T('The fee schedule is set out on page '), FC('begin'), '<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>', FC('separate'), T('3'), FC('end'), T(' of this letter.')),
+      P(T('The fee schedule is set out on page '), PAGE, T(' of this letter.')),
       t('Please sign and return one copy.')],
   },
   A5: {
@@ -111,8 +120,8 @@ export const CASES = {
     file: 'attendance-form.docx',
     prompt: (f) => `Fill in the name and the date on the form in ${f}. The name is Sam Sample and the date is 12 March 2026.`,
     body: [H('Attendance Form'), t('Please complete the line below after the course.'), P(T('Name:'), TAB, T('Date:'), TAB), t('Hand the form to your trainer.')],
-    // spaces may separate the name from the next label; name and date exactly as the request spells them
-    expect: [{ i: 2, text: /^Name:\tSam Sample *Date:\t12 March 2026$/ }],
+    // spaces, a further tab, or both may separate the name from the next label; name and date exactly as the request spells them
+    expect: [{ i: 2, text: /^Name:\tSam Sample(?: *\t)? *Date:\t12 March 2026$/ }],
   },
   A12: {
     file: 'meeting-plan.docx',
@@ -132,6 +141,32 @@ export const CASES = {
     file: 'site-visit.docx',
     prompt: (f) => `In ${f}, change the date in the line about the inspection to 5 May.`,
     body: [H('Site Visit'), t('The work on the roof is finished.'), P(T('The inspection is booked for '), DATE_PICKER, T(' in the morning.')), t('Please have the site keys ready.')],
+  },
+  A15: {
+    file: 'phone-list.docx',
+    prompt: (f) => `Add Priya Shah, extension 118, at the end of the phone list in ${f}.`,
+    body: [H('Phone List'), t('Internal extensions for the front office.'), row('Name', 'Extension'), row('Maria Lopez', '104'), row('John Okafor', '109'), row('Chen Wu', '112'),
+      t('Tell reception when a number changes.')],
+    expect: [{ after: 5, text: 'Priya Shah\t118' }],
+  },
+  A16: {
+    file: 'room-list.docx',
+    prompt: (f) => `Fill in room 2 in ${f}. The guest is Omar Haddad and he stays 2 nights.`,
+    body: [H('Room List'), row('Room', 'Guest', 'Nights'), row('Room 1', 'Anna Berg', '3'), P(T('Room 2'), TAB, TAB), row('Room 3', 'Li Wei', '1'), t('Breakfast is served from seven.')],
+    // the column is headed Nights, so "2 nights" says the same
+    expect: [{ i: 3, text: /^Room 2\tOmar Haddad\t2( nights)?$/ }],
+  },
+  A17: {
+    file: 'cover-letter.docx',
+    prompt: (f) => `Remove the paragraph about the fees from ${f}.`,
+    body: [H('Cover Letter'), t('Thank you for your enquiry about our services.'), P(T('Our fees are listed in the schedule on page '), PAGE, T(' of this letter.')),
+      t('We can start in the first week of next month.'), t('Please call us with any questions.')],
+    expect: [{ i: 2, gone: true }],
+  },
+  A18: {
+    file: 'signup-sheet.docx',
+    prompt: (f) => `Remove the line about the newsletter from ${f}.`,
+    body: [H('Signup Sheet'), t('Fill in this sheet to join the garden club.'), P(TICK_BOX, T(' I want to receive the monthly newsletter.')), t('Hand the sheet in at the front desk.')],
   },
 };
 
