@@ -54,7 +54,7 @@ function verifyCommand(file, from) {
       const pub = exportedKey(guardPath(path.join(folder, 'key.pub')));
       const checked = checkLedger({ real, ledger, pub, samePath: false });
       result = checked.result;
-      say(`log made for: ${show(checked.madeFor)}`);
+      if (typeof checked.madeFor === 'string') say(`log made for: ${show(checked.madeFor)}`); // a damaged first line names none
       if (pub) say(`key: ${fingerprint(pub)}\nCompare it with the one the operator gives you: whoever swaps the log and key.pub together can forge an export.`);
     }
   }
@@ -72,7 +72,15 @@ const KIND = new Map([['replace', 'edit'], ['insertAfter', 'edit'], ['insertBefo
 /** @param {string} file */
 function historyCommand(file) {
   const real = guarded(file);
-  const events = history(real); // first: with no log it is this that refuses
+  const listed = (/** @type {string[]} */ problems) => problems.map((p) => `  ${show(p)}`).join('\n');
+  let events;
+  try { events = history(real); } catch (e) {
+    // with no log, and when verify finds nothing, the error is its own: a missing log is refused, a bug stays a bug
+    const found = fs.existsSync(ledgerPath(real)) ? verify(real) : undefined;
+    if (!found || found.ok) throw e;
+    process.exitCode = 2;
+    return warn(`the log cannot be read. verify finds:\n${listed(found.problems)}`);
+  }
   const checked = verify(real);
   const words = (/** @type {string|null} */ t) => (t === null ? '(redacted)' : show(t));
   /** @type {Map<string, Map<string, Record<string, number>>>} day, then actor, in the order they first appear */ const days = new Map();
@@ -100,7 +108,7 @@ function historyCommand(file) {
       say(`${show(day)}  ${show(actor)}: ${list.join(', ')}`);
     }
   }
-  if (!checked.ok) warn(`\nWARNING: this log does not check out, do not rely on what is listed above:\n${checked.problems.map((p) => `  ${show(p)}`).join('\n')}`);
+  if (!checked.ok) warn(`\nWARNING: verify finds a problem, so the list above may be incomplete or wrong:\n${listed(checked.problems)}`);
 }
 
 /** Copy the ledger and the public key into `to`. Overwrites nothing; a failure leaves nothing of its own behind. @param {string} file @param {string} to */

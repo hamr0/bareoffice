@@ -77,7 +77,7 @@ Eight tools with the library's names. No tool takes an actor, and an unknown arg
 | `bareoffice history <file>` | Every event (seq, time, actor, op, address, words before and after, the quote of a cite), then counts per UTC day and actor: `2026-12-24  agent:a: 60 edits, 1 open`. Edits (`replace`, `insertAfter`, `insertBefore`, `delete`) are counted apart from opens, quotes and outside changes; one edit is one paragraph changed by one op. |
 | `bareoffice export <file> <folder>` | Copies the ledger (mode 0600) and `key.pub` into the folder, making it if needed. |
 
-- **Exit codes:** 0 done and fine; 1 `verify` found a problem (a missing log is one); 2 the command could not run (bad arguments, a refused path, for `history` and `export` a missing log). `history` of a log that does not check out still lists it, warns on stderr and exits 0.
+- **Exit codes:** 0 done and fine; 1 `verify` found a problem (a missing log is one); 2 the command could not run (bad arguments, a refused path, for `history` and `export` a missing log). `history` runs `verify` too: when that finds a problem (a document changed outside bareoffice is one) it still lists the log, warns on stderr and exits 0; a log it cannot read at all exits 2 with what `verify` finds.
 - **Output is safe to print:** control, format and line-separator characters from documents, logs and paths are shown as codes such as `\u{1b}`, tabs and newlines in document text too.
 
 ### Verify an export

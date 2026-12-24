@@ -202,15 +202,40 @@ edit(doc, { op: 'insertBefore', chunk: id[1], text: 'Put before.' }, me); cite(d
     assert.match(out, /bob {2}delete\n {5}p:3 before: And a third\.\n/);
   });
 
-  test('history does not hide a bad log: it lists it, warns on stderr and exits 0; with no log it is 2', async () => {
+  test('history does not hide a problem verify finds: it lists the log, warns on stderr and exits 0; with no log it is 2', async () => {
     const b = logged();
     at(b, () => tamper(logPath(b.file), 1, (o) => { o.signed.actor = 'someone else'; }));
     const r = await cli(['history', b.file], { b });
     assert.equal(r.code, 0);
     assert.match(r.out, /someone else {2}replace/);
-    assert.match(r.err, /WARNING: this log does not check out[^\n]*\n {2}line 2: bad signature\n/);
+    const warning = 'WARNING: verify finds a problem, so the list above may be incomplete or wrong:';
+    assert.ok(r.err.startsWith(`\n${warning}\n  line 2: bad signature\n`), r.err);
+    // the log is whole and only the document has moved on, as after an edit in Word
+    const word = logged();
+    fs.writeFileSync(word.file, docx('Edited in Word.'));
+    const w = await cli(['history', word.file], { b: word });
+    assert.equal(w.code, 0);
+    assert.ok(w.err.startsWith(`\n${warning}\n  file on disk differs`), w.err);
     const none = box();
     assertRefused(await cli(['history', none.file], { b: none }), /^no log for this file\n$/);
+  });
+
+  test('history of a log it cannot read: exit 2, what verify finds, no stack; a bug stays a bug', async () => {
+    const cases = { '{}': /\n {2}line 2: malformed /, 'not json': /\n {2}line 2: not valid JSON\n/ };
+    for (const [line, found] of Object.entries(cases)) {
+      const b = logged();
+      at(b, () => { const list = lines(logPath(b.file)); list[1] = line; put(logPath(b.file), list); });
+      const r = await cli(['history', b.file], { b });
+      assertRefused(r, /^the log cannot be read\. verify finds:\n/);
+      assert.match(r.err, found);
+    }
+    // history() fails once while the log is sound: that is not the log's fault, and is not passed off as it
+    const preload = hook(`const there = fs.existsSync; let once = true;
+fs.existsSync = (f) => { if (once && String(f).endsWith('.jsonl')) { once = false; throw new TypeError('planted'); } return there(f); };`);
+    const b = logged();
+    const r = await cli(['history', b.file], { b, preload });
+    assert.equal(r.code, 2);
+    assert.match(r.err, /^TypeError: planted\n\s+at /);
   });
 
   test('nothing from a document, a log or a path reaches the terminal raw', async () => {
@@ -303,6 +328,18 @@ edit(doc, { op: 'insertBefore', chunk: id[1], text: 'Put before.' }, me); cite(d
       const a = await audit(logged());
       fs.writeFileSync(a.key, bad);
       assertRefused(await a.check(), /^not an ed25519 public key: /);
+    }
+  });
+
+  test('verify --from: with no path on the first line, none is claimed', async () => {
+    const changes = [(a) => put(a.ledger, lines(a.ledger).slice(1)), (a) => tamper(a.ledger, 0, (o) => { delete o.signed.path; }), (a) => fs.writeFileSync(a.ledger, '')];
+    for (const change of changes) {
+      const a = await audit(logged());
+      change(a);
+      const r = await a.check();
+      assert.equal(r.code, 1, r.out + r.err);
+      assert.doesNotMatch(r.out, /log made for|undefined: |: undefined/);
+      assert.match(r.out, /^key: sha256:/);
     }
   });
 
