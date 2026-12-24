@@ -463,6 +463,18 @@ The two rare XML shapes below come after step 7, or sooner if a real file has on
 - **Two changes in one paragraph.** Everything from the first changed word to the last is treated as one change and takes the look of the first part. In the test fixture, "brown" to "red" and "dog" to "cat" in one `replace` wiped the red colour and the larger size from the words between, which had not changed. The words, the file and the ledger are right; the look is lost. Fix: change each part on its own.
 - **A blank after a tab.** `Name:<tab>` to `Name:<tab>Ann` is refused, because there is no typed text after the tab to write into. Forms use this a lot.
 
+**Step 2 built (2026-12-24).** `read(doc, from, to)` returns chunk ID, address and text, with no paging: pages are the server's job. `edit` takes one edit or a list; it still returns nothing, and one edit behaves as before.
+
+- Every edit of a list is checked in memory before anything is written, and one bad edit leaves file, ledger and handle as they were. Then each gets its ledger line and its file write, under one lock. Just before each line the file is checked again, so another program's change is never overwritten; the error then says how many edits were written.
+- Proof: 330 tests, 329 pass, 0 fail, 1 skipped; walk 16 of 16. The orchestrator's own random test: 2,397 lists (6,107 edits) gave the same bytes as the same edits one by one, and 3,031 refused lists left no trace.
+- Speed on the 1500-paragraph document, median of three: 20 edits in one call 1.3 s against 1.7 s one by one; 50 edits 3.3 s against 4.1 s. Nearly all of it is computing, not writing, so one file write per edit costs next to nothing (measured in memory-backed temp storage, not on a disk). Half of the computing is the Merkle root, worked out twice per edit where once would do.
+
+To settle in step 3:
+
+- **A long list holds the lock too long.** Others wait 2 s and are then told `ledger is busy`; 50 edits on a large document take longer than that. Work the root out once per edit, and cap the list in the server.
+- **Two `insertAfter` on one chunk land in reverse order,** and an edit cannot point at a paragraph added earlier in the same list. Documented in the library; the tool description must say it, and part A needs a case for it (add three lines in order).
+- `slowWriter` in `test/crash.test.js` loops forever if its child's edit fails, so a bug there would hang the suite instead of failing it.
+
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check), `src/mcp/errors.js` (errors an agent can act on, trimmed), and the idea of generating the tool list from the JSDoc with a `--check` in CI. Not taken: accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.
