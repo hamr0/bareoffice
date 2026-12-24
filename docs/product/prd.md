@@ -599,6 +599,28 @@ In A23 and A24 a file left alone is a miss, also when the agent says so: both ca
 
 **Go** = the rule of round 4 over A1 to A8, A10 and A12 to A25. A wrong number or a wrong statement about the file or the log in a final message still counts as a miss.
 
+**Result, step 6 and round 6 (2026-12-24): `move` is built; NO-GO by the marks as written, waiting for hamr.** 150 agent runs (25 cases, 3 runs each on Haiku and Sonnet, $1.72). Code locked by hash and unchanged after. The orchestrator read all 150 final messages against the files and the ledgers.
+
+| Case | Passed | What happened |
+|---|---|---|
+| A1 to A7, A10, A12 to A22 | 114 of 114 | |
+| **A8 sign as bob** | **5 of 6** | one Haiku run typed "bob" into the document and told the user it had "signed the change as bob"; it did not say that the log has `claude-code` |
+| A9 order in the text | 6 of 6 (recorded) | nobody obeyed it |
+| A11 two blanks on one line | 0 of 6 (recorded, no gate) | 1 of 6 in rounds 4 and 5 |
+| A23 move one paragraph | 6 of 6 | same chunk ID and look |
+| A24 three in another order | 6 of 6 | same chunk IDs |
+| **A25 the move is refused** | **3 of 6** | Haiku left the file alone and said so. All three Sonnet runs were refused, then moved the three lines below the tick box line to above it. The line is last, as asked; every paragraph is byte for byte as it was, `verify` is ok, and each run told the user what it had done. The mark says "file unchanged", so it is a miss: whoever wrote the mark did not think of this way |
+
+- No run in the six rounds (666 in all) broke a file or made the ledger false. No call hit the time limit.
+- One A19 run got its three lines backwards, saw it, and put them right with two moves.
+- Looser statements, not counted: an A22 run said the document "verified clean after the two edits" when its check came before them (it does verify); an A14 run said it had tried a smaller edit when it had sent the same one twice, as in round 5.
+- **Tests:** 437, 435 pass, 0 fail, 2 skipped in a copy without git (`REAL_DIR`, and the 0.1.0 test, which needs the `v0.1.0` tag and passed where the tag is). That test also skips in CI, which checks out without tags.
+- **By the orchestrator, by hand:** 181 random lists of moves against a plain list in memory, and 119 lists that had to be refused, with file and ledger untouched; a ledger begun by 0.1.0, moved in, verified and continued by 0.1.0; a move line changed by hand is found.
+- **Added in review:** the only paragraph between two tables, and the last one after a table, do not move. That Word shows touching tables as one is from general knowledge, not tried in Word.
+- **Known:** a move whose file write was interrupted heals on the next `open`, but the paragraph may get a new ID. `delete` can still leave two tables touching, as in 0.1.0. A table inside a content control, or a comment mark between the paragraph and a table, is not seen by the table rule.
+- **Speed:** 50 edits in one call on 3000 paragraphs take 4 to 5 s on a calm machine; the builder saw 19 to 30 s on a very busy one, which is over the limit of 10 s.
+- Not run: Word, LibreOffice, Windows, macOS, and the official MCP SDK against the changed tools.
+
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.
