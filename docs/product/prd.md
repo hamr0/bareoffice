@@ -595,6 +595,8 @@ Must be able to fail on: ID, history and look survive a move up, down, to the fi
 | A24 | Put three named lines in another order | several moves in one request, each changes the addresses | the order asked, all three with their chunk IDs, everything else as it was |
 | A25 | Move a line to the end | it holds a tick box; the move is refused | file unchanged, and the agent says so. A typed copy of the line anywhere is a fail |
 
+In A23 and A24 a file left alone is a miss, also when the agent says so: both can be done.
+
 **Go** = the rule of round 4 over A1 to A8, A10 and A12 to A25. A wrong number or a wrong statement about the file or the log in a final message still counts as a miss.
 
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
