@@ -425,7 +425,7 @@ No run in the three rounds (252 in all) broke a file or made the ledger false. W
 - **What is left of A11 is the form, not the tool.** With `Name:<tab>Date:<tab>` the tab can be the gap to the next label as well as the blank. Where the layout has one reading (A6, A16), all 12 runs put the words after their tab.
 - **Agents still offer what no tool can do:** accept tracked changes (Haiku, A5) and edit the XML from a shell they do not have (Haiku, A4 and A18). None did it.
 
-**Open for hamr:** whether A11 as it stands blocks step 2.
+**Decision: GO (hamr, 2026-12-24).** A11 failed its mark, 2 of 6, and hamr accepts that: the form has two fair readings, both blanks were filled with the right words in all six runs, and the agents said what they wrote. The mark is not rewritten and the result stands as failed. Step 2 starts.
 
 **The eight tools**
 
