@@ -174,12 +174,12 @@ function applyOp({ xml, paras, ids }, op) {
 
 /**
  * Edit chunks in place: one op, or a list of them applied in order, each seeing the result of the ones before. Every op is
- * checked in memory before anything is written. Then, one op at a time, the write order is intent first: the signed ledger
+ * checked in memory before anything is written, and before the write lock is taken. Then, under the lock, one op at a time, the write order is intent first: the signed ledger
  * line, then the file (atomic). The line is the intent; if the file never follows, the next open() logs the difference as `outside`.
  * Each op gets its own ledger line. In one list, two `insertAfter` on the same chunk land in reverse order, because each goes
  * right after that chunk; and an op cannot point at a paragraph inserted earlier in the same list, as its ID is not known yet.
  * @when You must change the document: replace, insertAfter, insertBefore or delete chunks, found by their IDs. Give a list to make several changes that are all checked before any is written. Only the touched paragraphs' XML changes.
- * @fails A refusal changes neither the file nor the ledger (nor the handle), for a list too: one bad op refuses them all, and the message names it (`edit 3 of 5: ...`). Refused: an empty list, a bad actor, a macro-enabled file, an unknown chunk (also one deleted earlier in the list) or op, an edit that changes nothing, a file changed since open (open it again). Every op, when the document has tracked changes not yet accepted or rejected (settle them in Word), when the chunk is in a text box that Word saved twice, or when word/document.xml has, or would get, broken tags (nesting, attributes; this is not XML validation) or holds markup with no end ('broken markup in word/document.xml'). replace compares the old and new text word by word and checks each separate change on its own: all are made or none. replace, when a change touches text that is not plain typed text (a field, a form box or other content control that is not a mere wrapper, a symbol or emoji saved twice, ruby, anything unknown; words around it can be changed), when one change would reach across something that is not text (a check box, footnote mark, picture, symbol or equation; comments and bookmarks may be crossed) or add words exactly at one with typed text on both sides (such things are not in the text `find` sees: a non-breaking hyphen is, as "-"), when it would remove a tab, line break or non-breaking hyphen already there (or move one), or when the paragraph holds a text box. replace, insertAfter and insertBefore, when the new text holds a line break (a tab may be written). insertAfter and insertBefore, when the new paragraph would land inside a field that spans paragraphs or inside such a content control. delete, when the paragraph is part of such a field or control, holds a form piece (a content control that is not a mere wrapper, other than a citation, or an old-style form field, in a text box inside it too: remove the paragraph in Word), a section break or a text box, or is the last one a table cell or text box needs. Also throws 'ledger is busy' (another process held the write lock for over 2 seconds: try again), 'ledger moved on since this document was opened' (open again), and when the file cannot be written after the ledger line (open again). If something fails while a list is being written (another program changed the file, a write failed), the ops before it stay written: the message says how many ('2 of 5 edits were written, the rest were not: ...') and the handle matches them.
+ * @fails A refusal changes neither the file nor the ledger (nor the handle), for a list too: one bad op refuses them all, and the message names it (`edit 3 of 5: ...`). Refused: an empty list, a bad actor, a macro-enabled file, an unknown chunk (also one deleted earlier in the list) or op, an edit that changes nothing, a file changed since open (open it again). Every op, when the document has tracked changes not yet accepted or rejected (settle them in Word), when the chunk is in a text box that Word saved twice, or when word/document.xml has, or would get, broken tags (nesting, attributes; this is not XML validation) or holds markup with no end ('broken markup in word/document.xml'). replace compares the old and new text word by word and checks each separate change on its own: all are made or none. replace, when a change touches text that is not plain typed text (a field, a form box or other content control that is not a mere wrapper, a symbol or emoji saved twice, ruby, anything unknown; words around it can be changed), when one change would reach across something that is not text (a check box, footnote mark, picture, symbol or equation; comments and bookmarks may be crossed) or add words exactly at one with typed text on both sides (such things are not in the text `find` sees: a non-breaking hyphen is, as "-"), when it would remove a tab, line break or non-breaking hyphen already there (or move one), or when the paragraph holds a text box. replace, insertAfter and insertBefore, when the new text holds a line break (a tab may be written). insertAfter and insertBefore, when the new paragraph would land inside a field that spans paragraphs or inside such a content control. delete, when the paragraph is part of such a field or control, holds a form piece (a content control that is not a mere wrapper, other than a citation, or an old-style form field, in a text box inside it too: remove the paragraph in Word), a section break or a text box, or is the last one a table cell or text box needs. The write lock is held only while writing, so a refusal for the content of an edit does not wait for it, and a long list does not keep others out while it is worked out. Also throws 'ledger is busy' (another process held the write lock for over 2 seconds: try again), 'ledger moved on since this document was opened' (open again: another process wrote meanwhile, also while this list was being worked out; nothing was written), and when the file cannot be written after the ledger line (open again). If something fails while a list is being written (another program changed the file, a write failed), the ops before it stay written: the message says how many ('2 of 5 edits were written, the rest were not: ...') and the handle matches them.
  * @param {Doc} doc
  * @param {Op|Op[]} ops
  * @param {{actor: string}} opts
@@ -196,24 +196,28 @@ export function edit(doc, ops, { actor } = /** @type {any} */ ({})) {
   const list = Array.isArray(ops) ? ops : [ops];
   if (!list.length) throw new Error('no edits: the list is empty');
   signingKey(); // fail before anything is written
-  // the lock spans the file read, the log lines and the file replaces: never a ledger more than one line ahead of the file
+  // Worked out before the lock, which is held only to write: a long list takes seconds, and other writers give up after 2.
+  // What is read here is checked again under the lock: assertFresh (the file) and appendLine (the ledger) before each line.
+  const { zip, xml, paras } = loadDocx(assertFresh(doc));
+  // First every op, in memory. Kept per op: only its own piece of XML.
+  let state = { xml, paras, ids: doc.ids };
+  let root = rootOf(state.ids); // one root per edit: each one's root_after is the next one's root_before
+  const plan = list.map((op, n) => {
+    let made;
+    try { made = applyOp(state, op); } catch (e) {
+      if (!many) throw e;
+      throw new Error(`edit ${n + 1} of ${list.length}: ${/** @type {Error} */ (e).message}`);
+    }
+    const { from, to, change, anchor } = made;
+    const piece = made.state.xml.slice(from, to + made.state.xml.length - state.xml.length);
+    state = made.state;
+    const rootBefore = root;
+    root = rootOf(state.ids);
+    // copied: a slice of a string keeps the whole string alive
+    return { from, to, change, anchor, op: op.op, rootBefore, rootAfter: root, ...structuredClone({ piece, text: made.text }) };
+  });
+  // Then write them, one at a time. The lock spans the log lines and the file replaces: never a ledger more than one line ahead of the file.
   withLock(doc.ledger, () => {
-    const { zip, xml, paras } = loadDocx(assertFresh(doc));
-    // First every op, in memory. Kept per op: only its own piece of XML.
-    let state = { xml, paras, ids: doc.ids };
-    const plan = list.map((op, n) => {
-      let made;
-      try { made = applyOp(state, op); } catch (e) {
-        if (!many) throw e;
-        throw new Error(`edit ${n + 1} of ${list.length}: ${/** @type {Error} */ (e).message}`);
-      }
-      const { from, to, change, anchor } = made;
-      const piece = made.state.xml.slice(from, to + made.state.xml.length - state.xml.length);
-      state = made.state;
-      // copied: a slice of a string keeps the whole string alive
-      return { from, to, change, anchor, op: op.op, ...structuredClone({ piece, text: made.text }) };
-    });
-    // Then write them, one at a time.
     let now = xml;
     for (const [written, step] of plan.entries()) {
       try {
@@ -221,7 +225,7 @@ export function edit(doc, ops, { actor } = /** @type {any} */ ({})) {
         const out = replaceEntry(zip, DOC_XML, Buffer.from(now, 'utf8'));
         const ids = applyChanges(doc.ids, [step.change]);
         assertFresh(doc); // right before the line: another program's change made meanwhile is never overwritten
-        appendLine(doc.ledger, { actor, op: step.op, changes: [step.change], text: step.text, rootBefore: rootOf(doc.ids), rootAfter: rootOf(ids), fileAfter: `sha256:${sha(out)}`, anchor: step.anchor });
+        appendLine(doc.ledger, { actor, op: step.op, changes: [step.change], text: step.text, rootBefore: step.rootBefore, rootAfter: step.rootAfter, fileAfter: `sha256:${sha(out)}`, anchor: step.anchor });
         try {
           writeAtomic(doc.path, out, fs.statSync(doc.path).mode & 0o777);
         } catch (e) {

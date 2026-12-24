@@ -12,6 +12,10 @@
 
 ### Changed
 
+- **The write lock is held only while writing.** A list of edits is checked and
+  worked out first, so it no longer keeps other writers out for seconds. If
+  someone else writes meanwhile, the list is refused and nothing is written. An
+  edit refused for its content no longer waits for the lock.
 - **New text may hold tabs.** `replace`, `insertAfter` and `insertBefore` write
   each as a Word tab. A tab already in a paragraph still cannot be removed or
   moved. Line breaks are still refused.
