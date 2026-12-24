@@ -28,7 +28,7 @@ function settings(args) {
 
 /** @type {ReturnType<typeof settings>} */ let config;
 try { config = settings(process.argv.slice(2)); } catch (e) {
-  process.stderr.write(`${/** @type {Error} */ (e).message}\nusage: node server.js --actor <name> [--folder <path>]\n`);
+  process.stderr.write(`${/** @type {Error} */ (e).message}\nusage: bareoffice mcp --actor <name> [--folder <path>]\n`);
   process.exit(2);
 }
 

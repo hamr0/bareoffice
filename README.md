@@ -49,8 +49,8 @@ Install it (`npm install bareoffice`), then add the server to your client's MCP 
 {
   "mcpServers": {
     "bareoffice": {
-      "command": "node",
-      "args": ["/home/me/app/node_modules/bareoffice/src/mcp/server.js", "--actor", "my-agent"]
+      "command": "/home/me/app/node_modules/.bin/bareoffice",
+      "args": ["mcp", "--actor", "my-agent"]
     }
   }
 }
@@ -60,6 +60,21 @@ Install it (`npm install bareoffice`), then add the server to your client's MCP 
 - `--folder <path>` (optional, absolute) limits the server to files inside that folder, links followed. Without it the server may open any `.docx` your user can.
 - The agent gets eight tools: `open`, `read`, `find`, `edit`, `cite`, `checkCite`, `verify`, `history`. It passes the absolute path of the file.
 - An agent with its own shell can reach the log and the signing key. Block `~/.bareoffice/` for its other tools, or run the server as another OS user.
+
+On Windows, use `"command": "node"` with `.../node_modules/bareoffice/src/cli.js` as the first argument.
+
+## Check the log yourself
+
+For you, not for the agent; nothing here edits a document.
+
+```sh
+npx bareoffice verify report.docx                  # ok, or each problem
+npx bareoffice history report.docx                 # every change, then counts per day and actor
+npx bareoffice export report.docx handover/        # the log and the public key, to give to someone
+npx bareoffice verify report.docx --from handover/ # their check, with the document and that folder
+```
+
+Exit code 0 is fine, 1 means `verify` found a problem, 2 means the command could not run. The exported log holds the document's words.
 
 ## What you get
 
@@ -85,7 +100,7 @@ Install it (`npm install bareoffice`), then add the server to your client's MCP 
 
 ## Docs
 
-- **[bareoffice.context.md](bareoffice.context.md)**: the full contract: every function, the threat model, the gotchas.
+- **[bareoffice.context.md](bareoffice.context.md)**: the full contract: every function, the command line, the threat model, the gotchas.
 
 ## License
 

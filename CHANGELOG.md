@@ -9,6 +9,11 @@
 
 ### Added
 
+- **A `bareoffice` command** for the operator: `mcp` (the server), `verify`,
+  `history` (every event, then counts per UTC day and actor) and `export` (the
+  log and the public key, never the private one, overwriting nothing). `verify
+  --from <folder>` checks a document against an export, without the store.
+  Nothing in it edits. No new dependency.
 - **An MCP server** (`src/mcp/server.js --actor <name> [--folder <path>]`) with
   eight tools named as the library's functions. `edit` takes up to 50 changes
   and answers with what was added or changed; `read` and `history` come in

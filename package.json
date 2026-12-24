@@ -5,6 +5,9 @@
   "type": "module",
   "main": "./src/index.js",
   "types": "./types/index.d.ts",
+  "bin": {
+    "bareoffice": "src/cli.js"
+  },
   "exports": {
     ".": {
       "types": "./types/index.d.ts",

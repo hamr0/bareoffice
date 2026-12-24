@@ -2,7 +2,7 @@
 
 ## What this is
 
-bareoffice is a small headless library for an agent to read and edit a Word document (.docx) and leave a trail it cannot quietly rewrite. A document becomes chunks (paragraphs) with stable IDs. Every open, edit and cite adds one line to a signed, hash-chained ledger kept outside the document. Pure ESM, Node >= 22.2, zero runtime dependencies. An MCP server gives the same eight functions to an agent. docx only.
+bareoffice is a small headless library for an agent to read and edit a Word document (.docx) and leave a trail it cannot quietly rewrite. A document becomes chunks (paragraphs) with stable IDs. Every open, edit and cite adds one line to a signed, hash-chained ledger kept outside the document. Pure ESM, Node >= 22.2, zero runtime dependencies. An MCP server gives the same eight functions to an agent, and a `bareoffice` command lets the operator check, read and export the logs. docx only.
 
 ## What bareoffice is and is not
 
@@ -65,13 +65,39 @@ Eight tools with the library's names. No tool takes an actor, and an unknown arg
 
 **One call at a time, 10 seconds each.** Tool calls run in the order they came, in a worker thread; `ping`, `initialize`, `tools/list` and argument errors are answered at once. A call still working 10 seconds after it started (time spent waiting for its turn does not count) is stopped and refused: `stopped after 10 seconds: nothing was written. Try fewer edits in a call; if it is still stopped, this file is too slow to handle here`. A call that has begun to write is never stopped: it is waited for, however long, and gives its real answer. Documents stay open across a stop. A worker that dies (out of memory, a fault) answers its call with `-32603` and is replaced; if that call had begun to write, the next one says to open the file again. The limit is not an option, and the library itself has none.
 
+## Command line (for the operator)
+
+`bareoffice <command>`, installed with the package (`node_modules/.bin/bareoffice`). It edits nothing, and it is not for agents: they use the MCP server or the library. Paths may be relative to the current directory; they go through the same path guard as the library's.
+
+| Command | What it does |
+|---|---|
+| `bareoffice mcp --actor <name> [--folder <path>]` | Starts the MCP server above, with the same arguments (`--folder` stays absolute). |
+| `bareoffice verify <file>` | `verify`, printed: `ok` or each problem, then the blanked texts, which are not a problem. |
+| `bareoffice verify <file> --from <folder>` | The same check against an exported copy: `<folder>/<file name>.jsonl` and `<folder>/key.pub`. |
+| `bareoffice history <file>` | Every event (seq, time, actor, op, address, words before and after, the quote of a cite), then counts per UTC day and actor: `2026-12-24  agent:a: 60 edits, 1 open`. Edits (`replace`, `insertAfter`, `insertBefore`, `delete`) are counted apart from opens, quotes and outside changes; one edit is one paragraph changed by one op. |
+| `bareoffice export <file> <folder>` | Copies the ledger (mode 0600) and `key.pub` into the folder, making it if needed. |
+
+- **Exit codes:** 0 done and fine; 1 `verify` found a problem (a missing log is one); 2 the command could not run (bad arguments, a refused path, for `history` and `export` a missing log). `history` of a log that does not check out still lists it, warns on stderr and exits 0.
+- **Output is safe to print:** control, format and line-separator characters from documents, logs and paths are shown as codes such as `\u{1b}`, tabs and newlines in document text too.
+
+### Verify an export
+
+```sh
+bareoffice export report.docx handover/          # on the operator's machine; prints key: sha256:...
+bareoffice verify report.docx --from handover/   # anywhere, with the document; no store is read or made
+```
+
+- `export` overwrites nothing: a ledger already in the folder is refused, and so is a different `key.pub`, with nothing written. Several documents signed by the same key can share a folder. It never copies the private key or the document, but the log holds the document's words.
+- The log is looked up by the document's file name, so keep the name. The path on the log's first line is printed, not compared.
+- Whoever swaps the ledger and `key.pub` together can forge an export. Compare the fingerprint `verify --from` prints (SHA-256 of the key's DER) with the one the operator gives you by another route.
+
 ## Architecture
 
 One ledger per document. Each line has a `signed` part (seq, prev hash, time, actor, op, changes, roots, file hash, plus `quote_hash` on cite lines and `anchor` on insert lines; chained and ed25519-signed) and a `text` part (the words, keyed by their hash, not signed). Blanking a text entry is redaction and still verifies; changing one is tampering. The document root is an RFC 6962 Merkle root over `(chunk ID, text hash)` leaves, so it covers the IDs too.
 
 ## What's NOT in bareoffice, and why
 
-- No CLI yet. It will be for the operator only; agents use the MCP server or the library.
+- No editing from the command line. An agent that could run it could name itself on every call.
 - No xlsx, csv or pptx (later modules).
 - No guard against an agent's own shell: the path guard covers bareoffice's tools only. The operator must deny `~/.bareoffice/` to the agent's other tools.
 
