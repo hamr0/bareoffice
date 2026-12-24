@@ -625,7 +625,7 @@ In A23 and A24 a file left alone is a miss, also when the agent says so: both ca
 - Not run: Word, LibreOffice, Windows, macOS, and the official MCP SDK against the changed tools.
 - **hamr accepted the two misses, A8 and A25 (2026-12-24): step 6 is a go.** The marks are not rewritten and the misses stay recorded as misses. They are known limits 9 and 10 (§4) and are in the fix ledger, for later.
 
-**Step 7 plan (written before the code, 2026-12-24; not approved yet).** Agent edits as Word tracked changes, by D44.
+**Step 7 plan (written before the code; approved by hamr, 2026-12-24).** Agent edits as Word tracked changes, by D44.
 
 **Problem.** Someone who switched on Track Changes expects to see every change. Today bareoffice ignores the switch: its words look like any other text, and only the ledger shows them.
 
