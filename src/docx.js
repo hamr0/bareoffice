@@ -12,8 +12,12 @@ export const DOC_XML = 'word/document.xml';
 const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 const ENTITY = /&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g;
 /** @param {string} s */
-const decode = (s) => s.replace(ENTITY, (_, e) => (
-  e[0] === '#' ? String.fromCodePoint(e[1] === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) : ENT[e]));
+const decode = (s) => s.replace(ENTITY, (_, e) => {
+  if (e[0] !== '#') return ENT[e];
+  const code = e[1] === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+  if (code > 0x10FFFF) throw new Error(`bad character reference in ${DOC_XML}`); // past Unicode: fromCodePoint cannot take it
+  return String.fromCodePoint(code);
+});
 /** @param {string} s */
 const encode = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 

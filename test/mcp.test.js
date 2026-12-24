@@ -217,8 +217,8 @@ describe('mcp', { concurrency: true, timeout: 120_000 }, () => {
     await s.no('history', { file: path.join(b.dir, 'nope.docx') }, /no log for this file/);
   }));
 
-  test('a file that is not a docx, a zip that is not one', async () => {
-    for (const [buf, why] of [[Buffer.from('just some text, not a zip file at all'), /zip/i], [makeZip([{ name: 'hello.txt', data: Buffer.from('hi') }]), /not a docx/]]) {
+  test('a file that is not a docx, a zip that is not one, a docx with a character reference beyond Unicode', async () => {
+    for (const [buf, why] of [[Buffer.from('just some text, not a zip file at all'), /zip/i], [makeZip([{ name: 'hello.txt', data: Buffer.from('hi') }]), /not a docx/], [docx('a&#x110000;b'), /^bad character reference in word\/document\.xml$/]]) {
       const b = box(buf);
       const s = await server(b).start();
       await s.no('open', { file: b.file }, why);

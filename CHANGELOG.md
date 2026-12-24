@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A document with a character reference beyond Unicode (`&#x110000;` and up) is
+  refused as a bad file with a plain message, not `Invalid code point`.
+
 ### Added
 
 - **An MCP server** (`src/mcp/server.js --actor <name> [--folder <path>]`) with

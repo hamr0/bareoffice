@@ -175,6 +175,15 @@ test('refuse: an unclosed <w:t> is refused, and a hostile pile of them is refuse
   assert.ok(ms < BUDGET_MS, `${Math.round(ms)} ms for n=${N}`);
 });
 
+test('refuse: a character reference beyond Unicode is a bad file, said plainly', () => {
+  for (const ref of ['&#x110000;', '&#1114112;', `&#${'9'.repeat(400)};`]) {
+    const { file, home } = sandbox(miniDocx(`<w:p>${T(`a${ref}b`)}</w:p>`));
+    refused(file, () => bo.open(file, A), /^Error: bad character reference in word\/document\.xml$/);
+    assert.equal(fs.existsSync(home), false, 'a store was created');
+  }
+  assert.equal(paragraphs(bodyXml(`<w:p>${T('a&#x10FFFF;b')}</w:p>`))[0].text, 'a\u{10FFFF}b', 'the last code point is still read');
+});
+
 // ---------------------------------------------------------------- 4d. encrypted, zip64
 test('refuse: encrypted entry flag (on any entry, even one we never edit)', () => {
   const g = good();

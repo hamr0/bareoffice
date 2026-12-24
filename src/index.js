@@ -46,7 +46,7 @@ function readLines(ledger) {
  * Open a docx: assign IDs on first sight, log an `outside` line if the file changed behind our back, then log `open`.
  * The IDs are never cached: they are the ledger replayed (first line's list, then every line's changes).
  * @when Start here: every read, edit and cite goes through the handle this returns. Open again after any outside change or any "file changed since open" error.
- * @fails Throws if the actor is bad, the path is outside what guardPath allows (the store itself, a link into it), the file is too large or not a readable docx, or the ledger does not replay to its last root (run verify). A document.xml with an unclosed `<w:t>` is not a readable docx: it throws 'unclosed <w:t>'. Throws 'ledger is busy' if another process holds this document's write lock for over 2 seconds (the document and the ledger are read under that lock). A file changed outside bareoffice does not fail: it is logged as an `outside` line.
+ * @fails Throws if the actor is bad, the path is outside what guardPath allows (the store itself, a link into it), the file is too large or not a readable docx, or the ledger does not replay to its last root (run verify). A document.xml with an unclosed `<w:t>` is not a readable docx: it throws 'unclosed <w:t>'. So is one with a character reference beyond Unicode (`&#x110000;` and up): 'bad character reference in word/document.xml'. Throws 'ledger is busy' if another process holds this document's write lock for over 2 seconds (the document and the ledger are read under that lock). A file changed outside bareoffice does not fail: it is logged as an `outside` line.
  * @param {string} file absolute path
  * @param {{actor: string}} opts
  * @returns {Doc}
