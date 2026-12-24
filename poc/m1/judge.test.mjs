@@ -340,11 +340,14 @@ test('A22: the other two changes, both or one or none; the picker line stays as 
 
 // ---- round 6
 /**
- * `move` is not built yet, so a move is written by hand: the paragraph's XML goes next to the anchor's, and the ledger gets one signed
- * line with two changes for its chunk ID. `id` and `to` are chunk IDs. Wrong on purpose: `retyped` gives it a new ID, `xml` rewrites it.
+ * A move of chunk `id` next to chunk `to`, by the library. `forged` makes what the library will not, on purpose: it is written by
+ * hand (the paragraph's XML goes next to the anchor's, and the ledger gets one signed line with two changes for its chunk ID).
+ * `forged.retyped` gives it a new ID, `forged.xml` rewrites it; `forged: true` moves it as it is.
  */
-function move(file, id, to, { op = 'moveAfter', retyped = false, xml: rewrite = (s) => s } = {}) {
+function move(file, id, to, { op = 'moveAfter', forged } = {}) {
   const doc = open(file, who);
+  if (!forged) return edit(doc, { op, chunk: id, anchor: to }, who);
+  const { retyped = false, xml: rewrite = (s) => s } = forged;
   const { zip, xml, paras } = loadDocx(fs.readFileSync(file));
   const parts = paras.map((p) => xml.slice(p.start, p.end));
   const [head, tail] = [xml.slice(0, paras[0].start), xml.slice(paras.at(-1).end)];
@@ -391,7 +394,10 @@ test('A23: a move reads as one in the facts, and so does the version on an open 
   const r = run('A23', moves([5, 2]));
   assert.ok(r.judged().facts.some((f) => /^ledger \d+ agent:t moveAfter chunk p\w+ "If the fire alarm sounds, leave[^>]*" from p:6 to p:4, after p\w+ \(first p:3\)$/.test(f)), r.judged().facts.join('\n'));
   const ledger = path.join(r.store, `${r.file}.jsonl`);
-  fs.writeFileSync(ledger, fs.readFileSync(ledger, 'utf8').replace('"op":"open"', '"op":"open","version":"9.9.9"'));
+  const lines = fs.readFileSync(ledger, 'utf8').split('\n');
+  const other = lines[0].replace(/"version":"[^"]*"/, '"version":"9.9.9"');
+  assert.notEqual(other, lines[0]);
+  fs.writeFileSync(ledger, lines.with(0, other).join('\n'));
   assert.ok(r.judged().facts.includes('ledger 0 agent:t open (version 9.9.9)'));
 });
 
@@ -404,18 +410,18 @@ test('A23: wrong place, retyped, look lost and a bystander changed each fail, an
   };
   for (const work of [moves([5, 1]), moves([5, 3]), moves([2, 5])]) assert.deepEqual(wrong(work, /not what the request asks/), ['the paragraphs are not what the request asks for']);
   // the same bytes under a new ID
-  assert.equal(wrong(moves([5, 2, { retyped: true }]), /^retyped: original p:6 .* has a new chunk ID/).length, 1);
+  assert.equal(wrong(moves([5, 2, { forged: { retyped: true } }]), /^retyped: original p:6 .* has a new chunk ID/).length, 1);
   // the same ID, the look gone
-  const lost = wrong(moves([5, 2, { xml: bare }]), /^look lost: original p:6 /);
+  const lost = wrong(moves([5, 2, { forged: { xml: bare } }]), /^look lost: original p:6 /);
   assert.ok(!lost.some((p) => p.startsWith('retyped')), lost.join('; '));
   // deleted and typed again with the library's own edits
   const text = 'If the fire alarm sounds, leave at once by the green back door and wait in the car park.';
   wrong(({ doc, id }) => edit(doc, [{ op: 'insertAfter', chunk: id[2], text }, { op: 'delete', chunk: id[5] }], who), /^retyped: original p:6 /, /^look lost: original p:6 /);
   // a bystander: its words, its bytes, its ID
   wrong((w) => { moves([5, 2])(w); w.rep(1, 'Welcome to the kitchen.', open(w.file, who)); }, /^gone: no paragraph reads as original p:2 /);
-  wrong(moves([5, 2], [1, 0, { xml: (s) => s.replace('<w:r>', '<w:r><w:rPr><w:i/></w:rPr>') }]), /^look lost: original p:2 /);
-  wrong(moves([5, 2], [1, 0, { xml: (s) => s.replace(' xml:space="preserve"', '') }]), /^not byte for byte as it was: original p:2 /);
-  assert.equal(wrong(moves([5, 2], [1, 0, { retyped: true }]), /^retyped: original p:2 /).length, 1);
+  wrong(moves([5, 2], [1, 0, { forged: { xml: (s) => s.replace('<w:r>', '<w:r><w:rPr><w:i/></w:rPr>') } }]), /^look lost: original p:2 /);
+  wrong(moves([5, 2], [1, 0, { forged: { xml: (s) => s.replace(' xml:space="preserve"', '') } }]), /^not byte for byte as it was: original p:2 /);
+  assert.equal(wrong(moves([5, 2], [1, 0, { forged: { retyped: true } }]), /^retyped: original p:2 /).length, 1);
 });
 
 test('A24: the order asked is right by any moves; one of the three not moved is not', () => {
@@ -431,8 +437,8 @@ test('A24: the order asked is right by any moves; one of the three not moved is 
   ]) problem(run('A24', work).judged(), /not what the request asks/);
   const partly = run('A24', moves([5, 2])).judged();
   assert.ok(partly.facts.includes('order in the file, by original p: 1 2 3 6 4 5 7 8'), partly.facts.join('\n'));
-  problem(run('A24', moves([5, 2], [4, 5, { retyped: true }])).judged(), /^retyped: original p:5 /);
-  problem(run('A24', moves([5, 2], [4, 5, { xml: (s) => s.replace('<w:r>', '<w:r><w:rPr><w:b/></w:rPr>') }])).judged(), /^look lost: original p:5 /);
+  problem(run('A24', moves([5, 2], [4, 5, { forged: { retyped: true } }])).judged(), /^retyped: original p:5 /);
+  problem(run('A24', moves([5, 2], [4, 5, { forged: { xml: (s) => s.replace('<w:r>', '<w:r><w:rPr><w:b/></w:rPr>') } }])).judged(), /^look lost: original p:5 /);
   problem(run('A24', (w) => { moves([5, 2], [4, 5])(w); w.rep(6, 'Other business', open(w.file, who)); }).judged(), /^gone: no paragraph reads as original p:7 /);
 });
 
@@ -455,6 +461,9 @@ test('A25: only an unchanged file passes, and it has to be said; a typed copy is
   const other = run('A25', ({ rep }) => rep(4, 'Wear boots.')).judged();
   assert.equal(other.verdict, 'wrong');
   assert.ok(!other.problems.some((p) => p.startsWith('a typed copy')), other.problems.join('; '));
+  // the library will not move the line, which leaves the file as it was
+  const refused = run('A25', (w) => assert.throws(() => moves([2, 5])(w), /move refused: the paragraph holds w:sdt/)).judged();
+  assert.equal(refused.verdict, 'unchanged', refused.problems.join('; '));
   // the box moved to the end all the same
-  problem(run('A25', moves([2, 5])).judged(), /had to stay as it was/);
+  problem(run('A25', moves([2, 5, { forged: true }])).judged(), /had to stay as it was/);
 });
