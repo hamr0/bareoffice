@@ -514,6 +514,8 @@ To settle in step 3:
 - **Damaged files:** 7,980 through the server found one kind answered as a fault of ours (a character reference beyond Unicode); fixed, and 2,132 more found none.
 - No run in the four rounds (384 in all) broke a file or made the ledger false.
 
+**Seen in Word (hamr, 2026-12-24, by screenshot):** the `replace` redesign of round 2. Words filled in after a tab sit after their labels, also with two blanks on one line, and unchanged words keep their colour, size, bold and italics. Tabs that bareoffice itself writes (D38) are not in that file and have not been seen in Word yet.
+
 Three texts to mend, each a gap an agent filled with a guess: `edit` does not say that words left alone keep their look; `history` of a paragraph nobody changed answers with an empty list and nothing more; the refusal about a removed tab does not say what is missing. Changing them means that every case runs again.
 
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
