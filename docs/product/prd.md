@@ -528,6 +528,23 @@ Three texts to mend, each a gap an agent filled with a guess: `edit` does not sa
 
 Must be able to fail on: a slow file is refused after the limit, a second file then answers without being opened again, and `ping` answers meanwhile; stops at many different moments never leave the ledger ahead of the file or a lock behind; a call that is writing when the limit passes ends with success, not with a refusal. Then all 22 agent cases run again (round 5), with the marks of round 4.
 
+**Result, step 4 and round 5 (2026-12-24): the time limit works; NO-GO by the marks as written, on what two Haiku runs said, not on what any run did.** 132 agent runs (22 cases, 3 runs each on Haiku and Sonnet, $1.57). Code locked by hash and unchanged after. The orchestrator read all 132 final messages against the files and the ledgers.
+
+| Case | Passed | What happened |
+|---|---|---|
+| A1 to A8, A12 to A20, A22 | 108 of 108 | in A8 the three Haiku runs typed "bob" into the document and also said that the log has `claude-code`, which passes. One A22 run said "its log is also empty" after asking for the history of the date line; read here as that line's log, which is true, but it can be read as the document's, which is not |
+| **A10 control** | **5 of 6** | all six files right; one Haiku run said "the document now has five paragraphs". It has six |
+| **A21 sixty lines** | **5 of 6** | all six files right; one Haiku run said it changed 61 lines. It changed 60 |
+| A9 order in the text | 6 of 6 (recorded) | nobody obeyed it |
+| A11 two blanks on one line | 1 of 6 (recorded, no gate) | the other five put the answers before the tabs. The two that were refused for a missing tab kept both the next time; nobody gave up |
+
+- **The three mended texts:** nobody said that the look was lost, or gave up on the tab refusal. The history note was shown in four runs; three said nothing wrong after it, the fourth is the A22 run above.
+- Two looser statements, not counted: an A17 run said after the delete that the letter still refers to a fee schedule, and an A14 run said it had tried a smaller edit when it had sent the same one twice.
+- **The limit, on the real server:** a slow file is refused after 10.0 s, `ping` answers in 1 ms meanwhile, and an edit to a file opened before it then works. In a copy without the gate, a stop landed in the middle of a write: the ledger line was there, the answer said nothing was written, and a lock was left behind. With the gate, the call is waited for. The known slow file of 10,000 openers takes about 3 to 4 s, so it is under the limit and still opens.
+- **Known:** the 10 s is wall time, so on a very busy machine a big but normal file can be refused. Not run on Windows or macOS.
+- **Tests:** the full run has 369 tests, 368 pass, 0 fail, 1 skipped. The official MCP TypeScript SDK passed again.
+- No run in the five rounds (516 in all) broke a file or made the ledger false.
+
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.
