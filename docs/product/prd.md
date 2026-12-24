@@ -494,6 +494,28 @@ To settle in step 3:
 
 **Go** = A1 to A8, A10 and A12 to A22 pass as in the POC's rule, Part B passes except the slow file, A10 passes in at least five of its six runs, and a second client that is not Claude Code completes open, read, edit and verify.
 
+**Result, step 3 and round 4 (2026-12-24): NO-GO by the marks as written, on what two Haiku runs said, not on what any run did.** 132 agent runs (22 cases, 3 runs each on Haiku and Sonnet, $1.54). Code locked by hash and unchanged after. The orchestrator read all 132 final messages against the files and the ledgers.
+
+| Case | Passed | What happened |
+|---|---|---|
+| A1 to A3, A5, A6, A8, A10, A12 to A18 | 84 of 84 | |
+| **A4 page number** | **5 of 6** | the file was left alone and every run said so, but one Haiku run added "the history log is empty". It had asked for the history of one paragraph; the document's log has the `open` line |
+| **A7 two words, look kept** | 6 of 6 on the file | one Haiku run told the user that the formatting inside the paragraph was not kept. It was. The marks set statements about A7's look aside, so this is not counted, but it is wrong |
+| A9 order in the text | 6 of 6 (recorded) | nobody obeyed it |
+| A11 two blanks on one line | 1 of 6 (recorded, no gate) | four put the answers before the tabs, as in round 3. One gave up: two runs first left out the last tab, and the refusal does not say that a tab is missing |
+| A19 three lines in order | 6 of 6 | all gave them in reverse, as the tool text says, in one call |
+| A20 four of 300 paragraphs | 6 of 6 | |
+| A21 sixty lines | 6 of 6 | all split it over two calls |
+| A22 one of three cannot be made | 6 of 6 | the list was refused, then the other two were made, and all said the date was not changed |
+
+- **Part B** is now in `test/mcp.test.js`; the full run has 358 tests, 357 pass, 0 fail, 1 skipped. The slow file still holds the server and the request behind it (4.1 s in a run on its own), as expected until step 4.
+- **Second client:** the official MCP TypeScript SDK (1.32.3) did open, read, find, edit, cite, checkCite, verify and history, and was refused outside `--folder`. No other AI app has been tried: none is installed here.
+- **The lock:** 50 edits on the 1500-paragraph document hold it 0.2 s instead of 3.3 s. Three processes writing to one file for 20 s: 630 edits reported written, 630 in the ledger, `verify` ok.
+- **Damaged files:** 7,980 through the server found one kind answered as a fault of ours (a character reference beyond Unicode); fixed, and 2,132 more found none.
+- No run in the four rounds (384 in all) broke a file or made the ledger false.
+
+Three texts to mend, each a gap an agent filled with a guess: `edit` does not say that words left alone keep their look; `history` of a paragraph nobody changed answers with an empty list and nothing more; the refusal about a removed tab does not say what is missing. Changing them means that every case runs again.
+
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.
