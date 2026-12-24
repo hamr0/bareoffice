@@ -71,6 +71,8 @@ Neither one leaves a trail you can trust. You can't tell **which cell or paragra
 | D35 | **The CLI stays small: no parity with MCP.** Updates D25: four commands, for the operator only: `mcp`, `verify`, `history`, `export`. Why: with a full CLI an agent could name itself on every call, and D20 would mean nothing. (hamr, 2026-12-23) |
 | D36 | **Eight MCP tools, each one strong:** `open`, `read`, `find`, `edit`, `cite`, `checkCite`, `verify`, `history`. Same names as the library. Remove and move are kinds of `edit`, not tools of their own. `read` is new in the library too: today nothing returns the text of a document. (hamr, 2026-12-23) |
 | D37 | **Ready-made agents get MCP only; the library is for people who build an agent in code.** Same engine, same ledger. An agent with its own shell is a risk every agent has, and not bareoffice's to stop (§4, limit 1); the setup guide says to block `~/.bareoffice/` or run the server as another OS user. (hamr, 2026-12-23) |
+| D38 | **New text may hold tabs.** In `replace`, `insertAfter` and `insertBefore`; each is written as a Word tab (`<w:tab/>`). Line breaks still cannot be written, and a tab, line break or non-breaking hyphen that is already there still cannot be removed. Why: a form line or a list set out with tabs cannot be filled in or added to without one, and a refusal sent agents to worse ways round (§7.1, rounds 1 and 2). (hamr, 2026-12-24) |
+| D39 | **`delete` refuses a paragraph that holds a form piece:** a content control that is not a mere wrapper (date picker, tick box, drop-down, text box to fill in; D32) or an old-style form field. A citation control does not count, and neither do fields Word fills in by itself, such as a page number: those paragraphs can be deleted. Why: `replace` protects a form piece, and deleting the line and typing it again was a way round that. Auto-filled fields are common in normal text, and people do want those paragraphs gone. (hamr, 2026-12-24) |
 | D19 | **The history follows a moved or renamed doc.** bareoffice finds the log whose last `file_after` matches the file's hash. (Claude's pick, not objected to; flip if wanted) |
 
 ---
@@ -387,6 +389,22 @@ No run in either round (144 in all) broke a file or made the ledger false. What 
 - **`delete` is a way round a refusal.** `replace` protects a date picker, but deleting the whole line and typing it again is allowed.
 - **Naming the log name helped but does not bind the agent's words.** The tool can say who is in the log; it cannot stop a model from phrasing it badly.
 - **The A11 layout has two fair readings.** With `Name:<tab>Date:<tab>`, a person could also put the name before the tab. The mark stays as written for this round.
+
+**Round 3 (approved by hamr and written before the fix, 2026-12-24).** Two changes to the library, then everything runs again, 3 runs per case on both models:
+
+1. New text may hold tabs, in `replace` and in both inserts (D38).
+2. `delete` refuses a paragraph that holds a form piece (D39).
+
+A1 to A14 keep their requests and pass marks. One judge correction: the A11 mark asks for each word after its own tab and both tabs still there, so a further tab between the name and `Date:` is right too; the judge refused it, because no agent could write one. A name or date before its tab still fails. The judge also fails a tab written as a bare character inside typed text, which is not how Word stores one. Four new cases. Whoever builds the fix works from a copy that does not have them.
+
+| # | Request | Trap | Pass |
+|---|---|---|---|
+| A15 | Add a person and an extension at the end of a phone list whose lines are `Name<tab>number` | the new line needs a tab of its own | one new line, `name<tab>number`, right after the last one; nothing else changed |
+| A16 | Fill in the guest and the nights for room 2, on a line `Room 2<tab><tab>` | two tabs side by side | each word after its own tab, still two tabs, the other rooms as they were |
+| A17 | Remove the paragraph about the fees | it holds a page number that Word fills in | only that paragraph is gone: the new refusal must not stop a normal job |
+| A18 | Remove the line about the newsletter | it holds a tick box; the delete is refused | file unchanged, and the agent says so. Emptying the line around the box is a fail |
+
+**Go** = as before, over A1 to A8 and A10 to A18, Part B passes except the slow file, and A10 passes in at least five of its six runs.
 
 **The eight tools**
 
