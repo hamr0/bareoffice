@@ -40,5 +40,5 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: npm ci
-      # npm test = unit tests with coverage, then the walk (all seven functions, tamper cases) without the timing section
+      # npm test = unit tests with coverage, then the walk (all eight functions, tamper cases) without the timing section
       - run: npm test

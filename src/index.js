@@ -3,7 +3,7 @@
 import { verify as edVerify } from 'node:crypto';
 import fs from 'node:fs';
 import { sha, rootOf, proveChunk, checkProof } from './merkle.js';
-import { guardPath } from './guard.js';
+import { guardPath, checkActor, isBug } from './guard.js';
 import { entryData, replaceEntry } from './zip.js';
 import { DOC_XML, loadDocx, paragraphs, soundTags, replaceText, insertAfter, insertBefore, deleteParagraph } from './docx.js';
 import { newId, diff, applyChanges, replay } from './chunks.js';
@@ -21,13 +21,6 @@ const MAX_FILE_BYTES = 128 * 1024 * 1024;
  * @typedef {import('./types.js').Citation} Citation
  * @typedef {import('./types.js').LogLine} LogLine
  */
-
-/** The caller names the actor (Module 1 fixes it at start-up). `unknown` is reserved for `outside` lines. */
-function checkActor(/** @type {unknown} */ actor) {
-  if (typeof actor !== 'string' || actor === '' || actor === 'unknown' || /[\u0000-\u001F]/.test(actor)) {
-    throw new Error('actor must be a non-empty string other than "unknown"');
-  }
-}
 
 /** Read a guarded document path. The size is checked before the read. @param {string} real */
 function readDocFile(real) {
@@ -205,7 +198,7 @@ export function edit(doc, ops, { actor } = /** @type {any} */ ({})) {
   const plan = list.map((op, n) => {
     let made;
     try { made = applyOp(state, op); } catch (e) {
-      if (!many) throw e;
+      if (!many || isBug(e)) throw e;
       throw new Error(`edit ${n + 1} of ${list.length}: ${/** @type {Error} */ (e).message}`);
     }
     const { from, to, change, anchor } = made;

@@ -4,6 +4,10 @@
 
 ### Added
 
+- **An MCP server** (`src/mcp/server.js --actor <name> [--folder <path>]`) with
+  eight tools named as the library's functions. `edit` takes up to 50 changes
+  and answers with what was added or changed; `read` and `history` come in
+  pages. No new dependency.
 - **`read(doc, from?, to?)`** returns the chunk ID, address and text of every
   paragraph, or of a stretch of them. It writes nothing.
 - **`edit` takes a list of edits.** All are checked before any is written, and

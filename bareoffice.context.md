@@ -2,7 +2,7 @@
 
 ## What this is
 
-bareoffice is a small headless library for an agent to read and edit a Word document (.docx) and leave a trail it cannot quietly rewrite. A document becomes chunks (paragraphs) with stable IDs. Every open, edit and cite adds one line to a signed, hash-chained ledger kept outside the document. Pure ESM, Node >= 22.2, zero runtime dependencies. This is Module 0: docx only.
+bareoffice is a small headless library for an agent to read and edit a Word document (.docx) and leave a trail it cannot quietly rewrite. A document becomes chunks (paragraphs) with stable IDs. Every open, edit and cite adds one line to a signed, hash-chained ledger kept outside the document. Pure ESM, Node >= 22.2, zero runtime dependencies. An MCP server gives the same eight functions to an agent. docx only.
 
 ## What bareoffice is and is not
 
@@ -44,13 +44,32 @@ The full list, with when to use each, signature, how it fails and an example, is
 - `verify(file)` -> `{ ok, problems, redacted? }`. Replays the ledger: chain, signatures, roots, and that the file on disk matches (a mismatch reads "changed outside bareoffice", which can also mean an interrupted write: the next `open` logs the file as it now stands as an `outside` line by `unknown`, so the interrupted edit does not land). Does not throw on a damaged document; it throws `ledger is busy` if another process holds the write lock for over 2 s. Writes nothing.
 - `history(file, chunkId?)` -> the timeline with before/after texts (null when redacted); a cite event also has `quote`, null unless it matches the signed `quote_hash`; an `insertAfter` or `insertBefore` event also has `anchor`, the chunk ID the caller pointed at.
 
+## MCP server
+
+`node node_modules/bareoffice/src/mcp/server.js --actor <name> [--folder <path>]`, newline-delimited JSON-RPC over stdio. Start-up is refused (stderr, exit 2) with no actor or one the library would refuse, a `--folder` that is not an existing directory given by absolute path, or an unknown or repeated argument. It ends when stdin closes, or on SIGTERM or SIGINT, after the call in hand.
+
+Eight tools with the library's names. No tool takes an actor, and an unknown argument is refused. `file` is an absolute path; with `--folder` it must resolve inside that folder. `read`, `find`, `edit` and `cite` need a file `open`ed in this server.
+
+| Tool | Arguments | Answer |
+|---|---|---|
+| `open` | `file` | `paragraphs` (count), `readOnly`, `outline` (at most 100: `chunk`, `addr`, `starts`), `note` when there are more, `loggedAs` |
+| `read` | `file`, `from?`, `to?` | `total`, `paragraphs` (`chunk`, `addr`, `text`), `next?` |
+| `find` | `file`, `text` | the hits, as `find` |
+| `edit` | `file`, `edits` (1 to 50 of `op`, `chunk`, `text?`) | `written` (count), `changed` (every added or changed paragraph that still exists, in document order: `chunk`, `addr`, `starts`), `loggedAs` |
+| `cite` | `file`, `chunk`, `quote` | the citation |
+| `checkCite` | `citation` | `ok` |
+| `verify` | `file` | as `verify` |
+| `history` | `file`, `chunk?`, `from?` | `total`, `events`, `next?`; `from` is the place in the list, counted from 1 |
+
+`read` and `history` come in pages of about 12,000 characters of document text (a longer single item comes whole): call again with `from` set to `next`. A refusal is a tool result with `isError` and the library's message, cut at 2000 characters; a fault in the server is the JSON-RPC error `-32603`. One request runs at a time, so a slow file holds up the others (there is no time limit per file yet).
+
 ## Architecture
 
 One ledger per document. Each line has a `signed` part (seq, prev hash, time, actor, op, changes, roots, file hash, plus `quote_hash` on cite lines and `anchor` on insert lines; chained and ed25519-signed) and a `text` part (the words, keyed by their hash, not signed). Blanking a text entry is redaction and still verifies; changing one is tampering. The document root is an RFC 6962 Merkle root over `(chunk ID, text hash)` leaves, so it covers the IDs too.
 
 ## What's NOT in bareoffice, and why
 
-- No MCP server or CLI yet (Module 1). Agents use the library; the CLI will be for the operator only.
+- No CLI yet. It will be for the operator only; agents use the MCP server or the library.
 - No xlsx, csv or pptx (later modules).
 - No guard against an agent's own shell: the path guard covers bareoffice's tools only. The operator must deny `~/.bareoffice/` to the agent's other tools.
 

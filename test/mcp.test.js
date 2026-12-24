@@ -1,0 +1,509 @@
+// The MCP server, run as the real process over stdio (PRD 7.1 step 3): the hostile client of part B, --folder, start-up,
+// paging and the answer of `edit`. Every test has its own folder, store and servers, so they all run at the same time;
+// anything that reads a store from this process does it inside at(), which names that test's store.
+import { describe, test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import * as bo from '../src/index.js';
+import { createTools, UNTRUSTED } from '../src/mcp/tools.js';
+import { soundTags } from '../src/docx.js';
+import { entryData, readZip } from '../src/zip.js';
+import { sandbox, tmp, miniDocx, makeZip, texts, docXml, logPath, logLines, snap, sha, T } from './helpers.js';
+
+const SERVER = fileURLToPath(new URL('../src/mcp/server.js', import.meta.url));
+const running = new Set();
+after(() => { for (const c of running) c.kill('SIGKILL'); }); // only servers started here
+
+const P = (t) => `<w:p>${T(t)}</w:p>`;
+const docx = (...lines) => miniDocx(lines.map(P).join(''));
+const LINES = ['Alpha line one.', 'Bravo line two.', 'Charlie line three.'];
+const replace = (chunk, text) => ({ op: 'replace', chunk, text });
+
+/** A fresh folder, store and document. */
+const box = (buf = docx(...LINES), name = 'doc.docx') => sandbox(buf, name);
+/** Run `fn` with this process looking at the store of `b`. `fn` must be synchronous. */
+const at = (b, fn) => { process.env.BAREOFFICE_HOME = b.home; return fn(); };
+const verified = (b) => at(b, () => bo.verify(b.file));
+/** A module for --import, to make something happen inside the server. */
+function hook(code) {
+  const f = path.join(tmp(), 'hook.mjs');
+  fs.writeFileSync(f, `import fs from 'node:fs';\n${code}\n`);
+  return pathToFileURL(f).href;
+}
+
+/** A server on the store of `b` and a client for it. */
+function server(b, { args = ['--actor', 'hostile'], preload, env = {} } = {}) {
+  const child = spawn(process.execPath, [...(preload ? ['--import', preload] : []), SERVER, ...args], { env: { ...process.env, BAREOFFICE_HOME: b.home, ...env } });
+  running.add(child);
+  let id = 0;
+  let buf = '';
+  let err = '';
+  const waiting = new Map();
+  const unasked = []; // replies with no id of ours: parse errors, batches
+  const noise = []; // anything on stdout that is not a protocol message
+  child.stderr.on('data', (d) => { err += d; });
+  child.stdin.on('error', () => {});
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (d) => {
+    buf += d;
+    for (let n = buf.indexOf('\n'); n >= 0; n = buf.indexOf('\n')) {
+      const line = buf.slice(0, n);
+      buf = buf.slice(n + 1);
+      let m;
+      try { m = JSON.parse(line); } catch { noise.push(line); continue; }
+      if (![m].flat().every((x) => x?.jsonrpc === '2.0')) noise.push(line);
+      const w = waiting.get(m.id ?? null);
+      if (w) { waiting.delete(m.id ?? null); w(m); } else unasked.push(m);
+    }
+  });
+  const exited = new Promise((r) => child.on('close', (code, signal) => {
+    running.delete(child);
+    for (const w of waiting.values()) w({ died: signal ?? code, err });
+    r(signal ?? code);
+  }));
+  const reply = (i) => new Promise((done) => waiting.set(i, done));
+  const s = {
+    child, exited, unasked,
+    stderr: () => err,
+    /** Write one line as it is; resolves with the reply that has `replyId`. */
+    raw: (line, replyId = null) => { const p = reply(replyId); child.stdin.write(`${line}\n`); return p; },
+    send: (method, params) => { const i = (id += 1); return s.raw(JSON.stringify({ jsonrpc: '2.0', id: i, method, params }), i); },
+    /** A tool call, flattened: {error, text, data} for tool results, {rpc, text} for protocol errors, {died}. */
+    call: async (name, a) => {
+      const m = await s.send('tools/call', { name, arguments: a });
+      if (m.died !== undefined) return m;
+      if (m.error) return { error: true, rpc: m.error.code, text: m.error.message };
+      const { isError, content: [{ text }] } = m.result;
+      return { error: isError, text, ...(isError ? {} : { data: JSON.parse(text) }) };
+    },
+    /** A call that must work. */
+    ok: async (name, a) => {
+      const r = await s.call(name, a);
+      assert.equal(r.error, false, `${name}: ${r.text ?? `server died (${r.died}) ${r.err}`}`);
+      return r.data;
+    },
+    /** A call that must be refused by the tool, the server living on. */
+    no: async (name, a, re) => {
+      const r = await s.call(name, a);
+      assert.ok(r.died === undefined && !r.rpc && r.error, `not a refusal: ${JSON.stringify(r).slice(0, 300)}`);
+      assert.match(r.text, re);
+      return r.text;
+    },
+    open: async (file) => (await s.ok('open', { file })).outline.map((o) => o.chunk),
+    start: async () => { await s.send('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'hostile' } }); return s; },
+    stop: async () => {
+      child.stdin.end();
+      const code = await exited;
+      assert.deepEqual(noise, [], 'stdout holds something that is not a protocol message');
+      assert.equal(buf, '', 'stdout ends in half a line');
+      return code;
+    },
+  };
+  return s;
+}
+
+/** The server still answers, and the document is whole, unchanged unless `changed`, and verifies. */
+async function sound(s, b, { changed = false, before = null } = {}) {
+  assert.deepEqual((await s.send('ping')).result, {}, 'no answer to the next request');
+  for (const e of readZip(fs.readFileSync(b.file)).entries) entryData(e);
+  assert.ok(soundTags(docXml(b.file)), 'broken XML');
+  if (!changed) assert.equal(sha(fs.readFileSync(b.file)), before, 'the file changed');
+  if (at(b, () => fs.existsSync(logPath(b.file)))) assert.deepEqual(verified(b), { ok: true, problems: [] });
+}
+/** One server on a fresh box; `fn` makes its calls; then the common checks. */
+async function session(fn, { buf, name, open = true, changed = false, ...options } = {}) {
+  const b = box(buf, name);
+  const before = sha(fs.readFileSync(b.file));
+  const s = await server(b, options).start();
+  const ids = open ? await s.open(b.file) : [];
+  await fn({ s, b, ids, file: b.file });
+  await sound(s, b, { changed, before });
+  assert.equal(await s.stop(), 0);
+}
+
+describe('mcp', { concurrency: true, timeout: 120_000 }, () => {
+  test('the tools are the library\'s functions, one each, and the server lists them as written', async () => {
+    const names = Object.keys(bo).sort();
+    assert.deepEqual(createTools({ actor: 'a' }).map((t) => t.name).sort(), names, 'a function with no tool, or the reverse');
+    await session(async ({ s }) => {
+      const { tools } = (await s.send('tools/list')).result;
+      assert.deepEqual(tools.map((t) => t.name).sort(), names);
+      for (const t of tools) {
+        assert.deepEqual(Object.keys(t).sort(), ['description', 'inputSchema', 'name'], t.name);
+        assert.equal(t.inputSchema.additionalProperties, false, t.name);
+        assert.ok(!('actor' in t.inputSchema.properties), `${t.name} takes an actor`);
+        assert.equal(t.description.includes(UNTRUSTED), t.name !== 'verify', `${t.name}: the untrusted-data sentence`);
+      }
+      assert.equal(tools.find((t) => t.name === 'edit').inputSchema.properties.edits.items.additionalProperties, false);
+      const init = (await s.send('initialize', { protocolVersion: '1999-01-01' })).result;
+      assert.equal(init.protocolVersion, '2025-11-25');
+      assert.equal(init.serverInfo.version, JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version);
+      assert.ok(init.instructions.includes(UNTRUSTED));
+    }, { open: false });
+  });
+
+  test('a plain job: open, find, cite, check the quote, edit, verify, history, all under the start-up name', () => session(async ({ s, file, b }) => {
+    const opened = await s.ok('open', { file });
+    assert.deepEqual([opened.paragraphs, opened.readOnly, opened.loggedAs, opened.note], [3, false, 'hostile', undefined]);
+    assert.deepEqual(opened.outline.map((o) => [o.addr, o.starts]), LINES.map((t, i) => [`p:${i + 1}`, t]));
+    const [hit] = await s.ok('find', { file, text: 'Bravo' });
+    const citation = await s.ok('cite', { file, chunk: hit.chunk, quote: 'line two' });
+    assert.deepEqual(await s.ok('checkCite', { citation }), { ok: true });
+    assert.deepEqual(await s.ok('checkCite', { citation: { ...citation, quote: 'line six' } }), { ok: false });
+    assert.equal((await s.ok('edit', { file, edits: [replace(hit.chunk, 'Bravo line 2.')] })).loggedAs, 'hostile');
+    assert.deepEqual((await s.ok('read', { file })).paragraphs.map((p) => p.text), [LINES[0], 'Bravo line 2.', LINES[2]]);
+    assert.deepEqual(await s.ok('verify', { file }), { ok: true, problems: [] });
+    const { total, events } = await s.ok('history', { file });
+    assert.deepEqual([total, events.map((e) => e.op), [...new Set(events.map((e) => e.actor))]], [3, ['open', 'cite', 'replace'], ['hostile']]);
+    assert.equal(at(b, () => logLines(file)).at(-1).actor, 'hostile');
+  }, { open: false, changed: true }));
+
+  test('broken JSON, an unknown method, a notification, a batch and an oversized line', () => session(async ({ s }) => {
+    assert.equal((await s.raw('{"jsonrpc":"2.0","id":1,"method":')).error.code, -32700);
+    assert.equal((await s.send('resources/list')).error.code, -32601);
+    assert.equal((await s.raw('{"id":7}', 7)).error.code, -32600);
+    assert.equal((await s.raw('[]')).error.code, -32600);
+    s.child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n\n');
+    assert.equal((await s.raw('[{"jsonrpc":"2.0","id":"a","method":"ping"},{"jsonrpc":"2.0","method":"x"}]')).length, 1);
+    assert.equal((await s.raw(`"${'x'.repeat(64 * 1024 * 1024)}"`)).error.message, 'request too large');
+  }, { open: false }));
+
+  test('a call before initialize is answered', async () => {
+    const b = box();
+    const s = server(b);
+    await s.ok('open', { file: b.file });
+    assert.equal(await s.stop(), 0);
+    assert.deepEqual(verified(b), { ok: true, problems: [] });
+  });
+
+  test('unknown tool; missing, extra and wrongly typed arguments', () => session(async ({ s, file, ids }) => {
+    for (const [name, a] of [['destroy', { file }], ['toString', {}]]) {
+      const r = await s.call(name, a);
+      assert.deepEqual([r.rpc, r.text], [-32602, `unknown tool: ${name}`]);
+    }
+    assert.equal((await s.call('open', 'x')).rpc, -32602);
+    await s.no('find', { file }, /^missing "text"$/);
+    await s.no('edit', null, /^missing "file"$/);
+    await s.no('open', { file, actor: 'bob' }, /^unknown argument "actor"$/);
+    await s.no('open', JSON.parse(`{"file":${JSON.stringify(file)},"__proto__":1}`), /unknown argument "__proto__"/);
+    await s.no('edit', { file, edits: [{ ...replace(ids[0], 'x'), actor: 'bob' }] }, /^unknown argument "actor"$/);
+    await s.no('open', { file: 7 }, /must be a string/);
+    await s.no('edit', { file, edits: 'all' }, /^"edits" must be a list$/);
+    await s.no('edit', { file, edits: ['all'] }, /^"edits"\[0\] must be an object$/);
+    await s.no('edit', { file, edits: [] }, /needs at least 1/);
+    await s.no('edit', { file, edits: [replace(ids[0], 9)] }, /must be a string/);
+    await s.no('edit', { file, edits: [{ op: 'move', chunk: ids[0] }] }, /must be one of/);
+    await s.no('edit', { file, edits: [{ op: 'replace', chunk: ids[0] }] }, /new text must be a string/);
+    await s.no('read', { file, from: '1' }, /whole number/);
+    await s.no('read', { file, from: 0 }, /at least 1/);
+    await s.no('history', { file, from: 1.5 }, /whole number/);
+    await s.no('checkCite', { citation: 'x' }, /must be an object/);
+  }));
+
+  test('bad paths: relative, missing, a folder, into the store, through a link into it', () => session(async ({ s, b, file }) => {
+    await s.no('open', { file: 'doc.docx' }, /must be absolute/);
+    await s.no('open', { file: '' }, /empty string/);
+    await s.no('open', { file: path.join(b.dir, 'nope.docx') }, /ENOENT|no such file/);
+    await s.no('open', { file: b.dir }, /not a regular file/);
+    await s.no('open', { file: path.join(b.home, 'key') }, /inside the bareoffice store/);
+    await s.no('history', { file: at(b, () => logPath(file)) }, /inside the bareoffice store/);
+    const link = path.join(b.dir, 'link');
+    fs.symlinkSync(b.home, link, 'junction'); // a junction needs no rights on Windows; elsewhere the type is ignored
+    await s.no('open', { file: path.join(link, 'key') }, /inside the bareoffice store/);
+    await s.no('verify', { file: path.join(link, 'key') }, /inside the bareoffice store/);
+    await s.no('history', { file: path.join(b.dir, 'nope.docx') }, /no log for this file/);
+  }));
+
+  test('a file that is not a docx, a zip that is not one', async () => {
+    for (const [buf, why] of [[Buffer.from('just some text, not a zip file at all'), /zip/i], [makeZip([{ name: 'hello.txt', data: Buffer.from('hi') }]), /not a docx/]]) {
+      const b = box(buf);
+      const s = await server(b).start();
+      await s.no('open', { file: b.file }, why);
+      assert.deepEqual(fs.readFileSync(b.file), buf);
+      assert.equal(await s.stop(), 0);
+    }
+  });
+
+  test('a macro file opens read only and refuses an edit', () => session(async ({ s, file, ids }) => {
+    assert.equal((await s.ok('open', { file })).readOnly, true);
+    await s.no('edit', { file, edits: [replace(ids[0], 'x')] }, /macro-enabled/);
+  }, { name: 'doc.docm' }));
+
+  test('no file is open until open says so; unknown chunk; empty text; a long message is cut', () => session(async ({ s, file }) => {
+    for (const [name, a] of [['read', {}], ['find', { text: 'a' }], ['edit', { edits: [replace('x', 'y')] }], ['cite', { chunk: 'x', quote: 'a' }]]) {
+      await s.no(name, { file, ...a }, /^this file is not open: call open first$/);
+    }
+    const ids = await s.open(file);
+    await s.no('edit', { file, edits: [replace('nosuchid', 'x')] }, /no such chunk: nosuchid/);
+    await s.no('cite', { file, chunk: 'nosuchid', quote: 'Alpha' }, /no such chunk/);
+    assert.deepEqual((await s.ok('history', { file, chunk: 'nosuchid' })), { total: 0, events: [] });
+    await s.no('find', { file, text: '' }, /non-empty/);
+    await s.no('cite', { file, chunk: ids[0], quote: '' }, /non-empty/);
+    assert.equal((await s.no('cite', { file, chunk: 'z'.repeat(5000), quote: 'a' }, /no such chunk/)).length, 2000);
+    await s.ok('edit', { file, edits: [replace(ids[1], '')] });
+    assert.deepEqual(texts(file), [LINES[0], '', LINES[2]]);
+  }, { open: false, changed: true }));
+
+  test('1 MB of text is written, read back and found', () => session(async ({ s, file, ids }) => {
+    const big = 'word '.repeat(209716);
+    await s.ok('edit', { file, edits: [replace(ids[1], big)] });
+    assert.deepEqual(texts(file), [LINES[0], big, LINES[2]]);
+    const first = await s.ok('read', { file });
+    assert.deepEqual([first.paragraphs.length, first.next, first.total], [1, 2, 3]);
+    assert.equal((await s.ok('read', { file, from: 2 })).paragraphs[0].text, big);
+    assert.equal((await s.ok('find', { file, text: big })).length, 1);
+  }, { changed: true }));
+
+  test('a list of edits with one bad one writes nothing', () => session(async ({ s, b, file, ids }) => {
+    const before = at(b, () => snap(file));
+    await s.no('edit', { file, edits: [replace(ids[0], 'new a'), replace(ids[1], 'new b'), replace('nosuchid', 'x'), { op: 'delete', chunk: ids[2] }] }, /^edit 3 of 4: no such chunk/);
+    await s.no('edit', { file, edits: [{ op: 'delete', chunk: ids[0] }, replace(ids[0], 'gone already')] }, /^edit 2 of 2: /);
+    assert.deepEqual(at(b, () => snap(file)), before);
+  }));
+
+  test('50 edits in a call are taken, 51 are not', () => session(async ({ s, file, ids }) => {
+    const add = (n) => Array.from({ length: n }, (_, i) => ({ op: 'insertBefore', chunk: ids[0], text: `added ${i}` }));
+    await s.no('edit', { file, edits: add(51) }, /takes at most 50 items/);
+    assert.equal(texts(file).length, 3);
+    const r = await s.ok('edit', { file, edits: add(50) });
+    assert.deepEqual([r.written, r.changed.length, texts(file).length], [50, 50, 53]);
+  }, { changed: true }));
+
+  test('the edit answer: every added or changed paragraph that is still there, in document order, at its new address', () => session(async ({ s, file, ids }) => {
+    const long = `Two, ${'x'.repeat(100)}`;
+    const r = await s.ok('edit', { file, edits: [
+      { op: 'insertAfter', chunk: ids[5], text: 'at the end' },
+      { op: 'insertAfter', chunk: ids[0], text: 'C' }, { op: 'insertAfter', chunk: ids[0], text: 'B' }, { op: 'insertAfter', chunk: ids[0], text: 'A' },
+      replace(ids[2], 'three, first try'), replace(ids[2], 'three, second try'),
+      replace(ids[4], 'replaced, then deleted'), { op: 'delete', chunk: ids[4] },
+      replace(ids[1], long),
+      { op: 'insertBefore', chunk: ids[0], text: 'title' },
+    ] });
+    assert.deepEqual(texts(file), ['title', 'one', 'A', 'B', 'C', long, 'three, second try', 'four', 'six', 'at the end']);
+    assert.equal(r.written, 10);
+    assert.deepEqual(r.changed.map((c) => [c.addr, c.starts]), [['p:1', 'title'], ['p:3', 'A'], ['p:4', 'B'], ['p:5', 'C'], ['p:6', long.slice(0, 60)], ['p:7', 'three, second try'], ['p:10', 'at the end']]);
+    const all = (await s.ok('read', { file })).paragraphs;
+    for (const c of r.changed) assert.equal(all[Number(c.addr.slice(2)) - 1].chunk, c.chunk, c.addr);
+    assert.deepEqual(r.changed.filter((c) => ids.includes(c.chunk)).map((c) => c.chunk), [ids[1], ids[2]]);
+  }, { buf: docx('one', 'two', 'three', 'four', 'five', 'six'), changed: true }));
+
+  test('outline and read: at most 100 paragraphs in the outline; pages that together are the whole, none twice', async () => {
+    const lines = Array.from({ length: 130 }, (_, i) => `${i + 1} ${'y'.repeat(i === 60 ? 30_000 : 400 + i * 3)}`);
+    await session(async ({ s, b, file }) => {
+      const opened = await s.ok('open', { file });
+      assert.deepEqual([opened.paragraphs, opened.outline.length, opened.outline[99].starts], [130, 100, lines[99].slice(0, 60)]);
+      assert.match(opened.note, /stops at 100/);
+      const whole = at(b, () => bo.read(bo.open(file, { actor: 't' })));
+      const chars = (ps) => ps.reduce((n, p) => n + p.text.length, 0);
+      for (const [start, to] of [[1, undefined], [55, 70], [130, 500]]) {
+        const got = [];
+        let from = start;
+        do {
+          const page = await s.ok('read', { file, from, to });
+          assert.equal(page.total, 130);
+          assert.ok(page.paragraphs.length === 1 || chars(page.paragraphs) <= 12_000, `a page of ${chars(page.paragraphs)} characters`);
+          if (page.next) assert.ok(chars(page.paragraphs) + lines[page.next - 1].length > 12_000, 'the page could have held one more');
+          got.push(...page.paragraphs);
+          from = page.next;
+        } while (from);
+        assert.deepEqual(got, whole.slice(start - 1, to), `${start}..${to}`);
+      }
+      assert.deepEqual(await s.ok('read', { file, from: 131 }), { total: 130, paragraphs: [] });
+      await s.no('read', { file, from: 5, to: 4 }, /not before/);
+    }, { buf: docx(...lines), open: false });
+  });
+
+  test('history comes in pages that together are the whole log, for the document and for one chunk', () => session(async ({ s, b, file, ids }) => {
+    for (let i = 0; i < 6; i += 1) await s.ok('edit', { file, edits: [replace(ids[i % 2], `${i} ${'h'.repeat(i === 3 ? 20_000 : 2500)}`)] });
+    await s.ok('cite', { file, chunk: ids[1], quote: 'h'.repeat(100) });
+    const size = (e) => e.changes.reduce((n, c) => n + (c.before_text?.length ?? 0) + (c.after_text?.length ?? 0), e.quote?.length ?? 0);
+    for (const chunk of [undefined, ids[0]]) {
+      const whole = at(b, () => bo.history(file, chunk));
+      const got = [];
+      let from;
+      let pages = 0;
+      do {
+        const page = await s.ok('history', { file, chunk, from });
+        assert.equal(page.total, whole.length);
+        assert.ok(page.events.length === 1 || page.events.reduce((n, e) => n + size(e), 0) <= 12_000, 'a page too long');
+        got.push(...page.events);
+        from = page.next;
+        pages += 1;
+      } while (from);
+      assert.ok(pages > 1);
+      assert.deepEqual(got, JSON.parse(JSON.stringify(whole)), String(chunk));
+      assert.deepEqual(await s.ok('history', { file, chunk, from: whole.length + 1 }), { total: whole.length, events: [] });
+    }
+  }, { changed: true }));
+
+  test('--folder: inside is served; outside, a look-alike beside it and a link out of it are refused', async () => {
+    const b = box();
+    const folder = path.join(path.dirname(b.file), 'allowed');
+    const beside = `${folder}-not`;
+    for (const d of [folder, beside]) { fs.mkdirSync(d); fs.copyFileSync(b.file, path.join(d, 'in.docx')); }
+    fs.symlinkSync(beside, path.join(folder, 'out'), 'junction');
+    fs.symlinkSync(folder, path.join(beside, 'back'), 'junction');
+    const s = await server(b, { args: ['--actor', 'hostile', '--folder', folder] }).start();
+    const inside = path.join(folder, 'in.docx');
+    await s.open(inside);
+    await s.ok('verify', { file: inside });
+    await s.ok('open', { file: path.join(beside, 'back', 'in.docx') }); // resolves inside
+    const before = at(b, () => snap(inside));
+    for (const file of [b.file, path.join(beside, 'in.docx'), path.join(folder, 'out', 'in.docx'), path.join(folder, '..', 'doc.docx'), path.join(folder, 'out', 'new.docx')]) {
+      for (const [name, a] of [['open', {}], ['read', {}], ['find', { text: 'a' }], ['edit', { edits: [replace('x', 'y')] }], ['cite', { chunk: 'x', quote: 'a' }], ['verify', {}], ['history', {}]]) {
+        const why = await s.no(name, { file, ...a }, /outside the folder this server may use/);
+        assert.ok(why.endsWith(folder), why);
+      }
+    }
+    assert.deepEqual(at(b, () => snap(inside)), before, 'a refusal wrote something');
+    await s.no('open', { file: folder }, /not a regular file/); // the folder itself passes the folder check
+    assert.equal(await s.stop(), 0);
+  });
+
+  test('start-up refusals: exit 2, a reason on stderr, nothing on stdout', async () => {
+    const b = box();
+    const cases = [
+      [[], /actor/], [['--actor'], /actor/], [['--actor', ''], /actor/], [['--actor', 'unknown'], /actor/], [['--actor', 'a\nb'], /actor/],
+      [['--actor', 'a', '--actor', 'b'], /more than once/], [['--actor', 'a', '--folder', b.dir, '--folder', b.dir], /more than once/],
+      [['--actor', 'a', '--bogus'], /bogus/], [['--actor', 'a', 'extra'], /extra/],
+      [['--actor', 'a', '--folder'], /folder/], [['--actor', '--folder', b.dir], /actor/],
+      [['--actor', 'a', '--folder', path.join(b.dir, 'nope')], /ENOENT/], [['--actor', 'a', '--folder', b.file], /not a directory/],
+      [['--actor', 'a', '--folder', 'here'], /must be absolute/], [['--actor', 'a', '--folder', ''], /empty/],
+    ];
+    await Promise.all(cases.map(([args, why]) => new Promise((done, failed) => {
+      execFile(process.execPath, [SERVER, ...args], { env: { ...process.env, BAREOFFICE_HOME: b.home }, timeout: 60_000 }, (e, stdout, stderr) => {
+        try {
+          assert.deepEqual([e?.code, stdout], [2, ''], `${JSON.stringify(args)}: ${stderr}`);
+          assert.match(stderr, why);
+          assert.match(stderr, /usage:/);
+          done(undefined);
+        } catch (x) { failed(x); }
+      });
+    })));
+    assert.equal(fs.existsSync(b.home), false, 'a refused start wrote something');
+  });
+
+  test('closing stdin ends the process', () => session(async () => {}));
+
+  test('SIGTERM and SIGINT end the process cleanly', { skip: process.platform === 'win32' && 'Windows has no signals to catch' }, async () => {
+    for (const signal of ['SIGTERM', 'SIGINT']) {
+      const s = await server(box()).start();
+      s.child.kill(signal);
+      assert.equal(await s.exited, 0, signal);
+    }
+  });
+
+  test('a SIGTERM during a list of edits lets the list finish and be answered', { skip: process.platform === 'win32' && 'Windows has no signals to catch' }, async () => {
+    const b = box();
+    const s = await server(b, { preload: hook(`const rename = fs.renameSync;
+fs.renameSync = (a, z) => { if (z === process.env.TARGET) process.kill(process.pid, 'SIGTERM'); return rename(a, z); };`), env: { TARGET: b.file } }).start();
+    const ids = await s.open(b.file);
+    assert.equal((await s.ok('edit', { file: b.file, edits: ids.map((c, i) => replace(c, `new ${i}`)) })).written, 3);
+    assert.equal(await s.exited, 0);
+    assert.deepEqual(texts(b.file), ['new 0', 'new 1', 'new 2']);
+    assert.deepEqual(verified(b), { ok: true, problems: [] });
+  });
+
+  test('another program writes the file right after the edit: the edit is still reported as written', async () => {
+    const theirs = docx('written by another program');
+    const other = path.join(tmp(), 'theirs.docx');
+    fs.writeFileSync(other, theirs);
+    const b = box();
+    const s = await server(b, { preload: hook(`const rename = fs.renameSync;
+fs.renameSync = (a, z) => { rename(a, z); if (z === process.env.TARGET) fs.copyFileSync(process.env.THEIRS, z); };`), env: { TARGET: b.file, THEIRS: other } }).start();
+    const ids = await s.open(b.file);
+    const r = await s.ok('edit', { file: b.file, edits: [replace(ids[0], 'mine.')] });
+    assert.deepEqual([r.written, r.changed], [1, [{ chunk: ids[0], addr: 'p:1', starts: 'mine.' }]]);
+    assert.deepEqual(fs.readFileSync(b.file), theirs);
+    await s.no('edit', { file: b.file, edits: [replace(ids[1], 'x')] }, /file changed since open/);
+    assert.equal(await s.stop(), 0);
+  });
+
+  test('a bug is a protocol error, not a refusal, and the server goes on', async () => {
+    // two faults planted in the server: one in verify, one inside the check of a single edit of a list
+    const preload = hook(`const exists = fs.existsSync;
+fs.existsSync = (f) => { if (String(f).endsWith('.jsonl') && process.env.ARMED) throw new TypeError('planted'); return exists(f); };
+const find = Array.prototype.findIndex;
+Array.prototype.findIndex = function (...a) { if (this[0]?.h) throw new TypeError('planted in the list'); return find.apply(this, a); };`);
+    const b = box();
+    const s = await server(b, { preload, env: { ARMED: '1' } }).start();
+    const r = await s.call('verify', { file: b.file });
+    assert.deepEqual([r.rpc, r.text], [-32603, 'internal error']);
+    assert.deepEqual((await s.send('ping')).result, {});
+    assert.equal(await s.stop(), 0);
+    assert.match(s.stderr(), /internal error: TypeError: planted/); // read once the process is gone: all of stderr is in
+
+    const c = box();
+    const t = await server(c, { preload }).start();
+    const ids = await t.open(c.file);
+    const q = await t.call('edit', { file: c.file, edits: [replace(ids[0], 'x')] });
+    assert.deepEqual([q.rpc, q.text], [-32603, 'internal error']);
+    assert.equal(await t.stop(), 0);
+    assert.match(t.stderr(), /planted in the list/);
+    assert.deepEqual(texts(c.file), LINES);
+  });
+
+  test('two servers on one file: it holds exactly the edits reported as written, and the log agrees', async () => {
+    const b = box();
+    const s = [await server(b).start(), await server(b).start()];
+    for (let r = 0; r < 10; r += 1) {
+      await s[0].open(b.file);
+      const ids = await s[1].open(b.file);
+      const was = texts(b.file);
+      const out = await Promise.all(s.map((x, k) => x.call('edit', { file: b.file, edits: [replace(ids[k], `server ${k} round ${r}.`)] })));
+      for (const o of out) if (o.error) assert.match(o.text, /ledger is busy|ledger moved on|changed since open/);
+      assert.deepEqual(texts(b.file), was.map((t, k) => (k < 2 && !out[k].error ? `server ${k} round ${r}.` : t)), `round ${r}`);
+      assert.deepEqual(verified(b), { ok: true, problems: [] }, `round ${r}`);
+    }
+    for (const x of s) assert.equal(await x.stop(), 0);
+  });
+
+  /** After a kill: the file is whole, old or as logged; verify names a gap; a new server opens it and it verifies. */
+  async function aftermath(b, was) {
+    const last = at(b, () => logLines(b.file)).at(-1);
+    const now = sha(fs.readFileSync(b.file));
+    const gap = last.op === 'replace' && last.file_after !== `sha256:${now}`;
+    for (const e of readZip(fs.readFileSync(b.file)).entries) entryData(e);
+    assert.ok(soundTags(docXml(b.file)), 'broken XML');
+    if (gap) assert.equal(now, was, 'the file is neither the old one nor the logged one');
+    const v = verified(b);
+    if (gap) assert.match(v.problems.join('; '), /changed outside bareoffice/);
+    else assert.deepEqual(v.problems, []);
+    const s = await server(b).start();
+    await s.open(b.file);
+    assert.deepEqual(await s.ok('verify', { file: b.file }), { ok: true, problems: [] });
+    at(b, () => assert.ok(!fs.existsSync(`${b.file}.bareoffice.tmp`) && !fs.existsSync(`${logPath(b.file)}.lock`), 'a leftover file'));
+    assert.equal(await s.stop(), 0);
+    return gap;
+  }
+
+  test('killed between the ledger line and the file write: the next open heals it', async () => {
+    const b = box();
+    const s = await server(b, { preload: hook(`const rename = fs.renameSync;
+fs.renameSync = (a, z) => { if (z === process.env.TARGET) process.kill(process.pid, 'SIGKILL'); return rename(a, z); };`), env: { TARGET: b.file } }).start();
+    const ids = await s.open(b.file);
+    const was = sha(fs.readFileSync(b.file));
+    const r = await s.call('edit', { file: b.file, edits: [replace(ids[0], 'never lands.')] });
+    assert.notEqual(r.died, undefined, 'the server was not killed');
+    assert.equal(await aftermath(b, was), true, 'the kill did not land in the gap');
+  });
+
+  test('killed from outside at random moments during edits: every time recovered', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      await Promise.all(Array.from({ length: 8 }, async (_, k) => {
+        const b = box();
+        const s = await server(b).start();
+        const ids = await s.open(b.file);
+        const was = sha(fs.readFileSync(b.file));
+        const p = s.call('edit', { file: b.file, edits: [replace(ids[0], `try ${round} ${k}.`)] });
+        setTimeout(() => s.child.kill('SIGKILL'), Math.random() * 15);
+        await p;
+        await s.exited;
+        await aftermath(b, was);
+      }));
+    }
+  });
+});

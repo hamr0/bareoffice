@@ -19,7 +19,7 @@
 
 Agents read and edit documents all day, and today that means a full office suite or a one-off script. Neither one leaves a trail you can trust. bareoffice is a small headless library that reads Word files (.docx) and makes content edits in them. Every change is recorded before → after, per paragraph, in a signed, hash-chained log.
 
-No UI and no formatting tools. The frontier labs already do that well. This is the missing piece underneath: easy office access for agents, traced every time. It is a JavaScript library only: your agent, or the code around it, imports it.
+No UI and no formatting tools. The frontier labs already do that well. This is the missing piece underneath: easy office access for agents, traced every time. Use it as a JavaScript library, or give an agent that speaks MCP its server.
 
 ## Quickstart
 
@@ -40,6 +40,26 @@ console.log(verify('/home/me/report.docx'));             // { ok: true, problems
 ```
 
 The full contract, for you or your agent, is in [bareoffice.context.md](bareoffice.context.md).
+
+## Use it from an agent (MCP)
+
+Install it (`npm install bareoffice`), then add the server to your client's MCP config, with absolute paths:
+
+```json
+{
+  "mcpServers": {
+    "bareoffice": {
+      "command": "node",
+      "args": ["/home/me/app/node_modules/bareoffice/src/mcp/server.js", "--actor", "my-agent"]
+    }
+  }
+}
+```
+
+- `--actor <name>` is required. It is the name on every log line; the agent cannot choose or change it.
+- `--folder <path>` (optional, absolute) limits the server to files inside that folder, links followed. Without it the server may open any `.docx` your user can.
+- The agent gets eight tools: `open`, `read`, `find`, `edit`, `cite`, `checkCite`, `verify`, `history`. It passes the absolute path of the file.
+- An agent with its own shell can reach the log and the signing key. Block `~/.bareoffice/` for its other tools, or run the server as another OS user.
 
 ## What you get
 
