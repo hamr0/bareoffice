@@ -73,6 +73,7 @@ Neither one leaves a trail you can trust. You can't tell **which cell or paragra
 | D37 | **Ready-made agents get MCP only; the library is for people who build an agent in code.** Same engine, same ledger. An agent with its own shell is a risk every agent has, and not bareoffice's to stop (§4, limit 1); the setup guide says to block `~/.bareoffice/` or run the server as another OS user. (hamr, 2026-12-23) |
 | D38 | **New text may hold tabs.** In `replace`, `insertAfter` and `insertBefore`; each is written as a Word tab (`<w:tab/>`). Line breaks still cannot be written, and a tab, line break or non-breaking hyphen that is already there still cannot be removed. Why: a form line or a list set out with tabs cannot be filled in or added to without one, and a refusal sent agents to worse ways round (§7.1, rounds 1 and 2). (hamr, 2026-12-24) |
 | D39 | **`delete` refuses a paragraph that holds a form piece:** a content control that is not a mere wrapper (date picker, tick box, drop-down, text box to fill in; D32) or an old-style form field. A citation control does not count, and neither do fields Word fills in by itself, such as a page number: those paragraphs can be deleted. Why: `replace` protects a form piece, and deleting the line and typing it again was a way round that. Auto-filled fields are common in normal text, and people do want those paragraphs gone. (hamr, 2026-12-24) |
+| D40 | **The server gives each call 10 seconds; one that is still working then is stopped and refused.** Nothing has been written at that point: once a call starts to write it is never stopped, so a stop cannot land between the ledger line and the file. The library itself has no limit. Settles the slow-file part of D28. (2026-12-24; the 10 seconds is the orchestrator's pick, hamr can change it) |
 | D19 | **The history follows a moved or renamed doc.** bareoffice finds the log whose last `file_after` matches the file's hash. (Claude's pick, not objected to; flip if wanted) |
 
 ---
@@ -517,6 +518,15 @@ To settle in step 3:
 **Seen in Word (hamr, 2026-12-24, by screenshot):** the `replace` redesign of round 2. Words filled in after a tab sit after their labels, also with two blanks on one line, and unchanged words keep their colour, size, bold and italics. Tabs that bareoffice itself writes (D38) are not in that file and have not been seen in Word yet.
 
 Three texts to mend, each a gap an agent filled with a guess: `edit` does not say that words left alone keep their look; `history` of a paragraph nobody changed answers with an empty list and nothing more; the refusal about a removed tab does not say what is missing. Changing them means that every case runs again.
+
+**Step 4 plan (written before the code, 2026-12-24).** The three texts named after round 4 are mended. The time limit (D40):
+
+- The library is synchronous, so a call can only be stopped from outside. The server's main thread keeps the protocol and the open handles; the calls run in one worker thread (`src/mcp/worker.js`), one at a time. After 10 seconds the main thread stops the worker and starts a new one, with the handles as they were after the last finished call. Other open files stay open.
+- **One flag, shared by both threads, decides who wins.** The worker sets it before its first write of any kind (lock, key, ledger, file); the main thread sets it to stop. Whoever comes first wins, in one atomic step: a call that has begun to write is waited for, a call that is stopped never writes.
+- One worker, not several: the write lock cannot tell threads of one process apart (D26). So a second file waits for a slow one, but never longer than the limit; `ping` and the tool list answer at once.
+- The refusal says what was not done and what to try: fewer edits in a call, or that the file is too slow to handle.
+
+Must be able to fail on: a slow file is refused after the limit, a second file then answers without being opened again, and `ping` answers meanwhile; stops at many different moments never leave the ledger ahead of the file or a lock behind; a call that is writing when the limit passes ends with success, not with a refusal. Then all 22 agent cases run again (round 5), with the marks of round 4.
 
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
