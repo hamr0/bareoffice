@@ -209,7 +209,7 @@ test('refuse: zip64 markers (end record, and per-entry sizes/offset)', () => {
 });
 
 // ---------------------------------------------------------------- 4e. paragraph edits that must be refused
-test('refuse: text box host, tabs-only paragraph, tab/newline in new text; and the allowed neighbours still work', () => {
+test('refuse: text box host, tabs-only paragraph, newline in new text; and the allowed neighbours still work', () => {
   const { file } = sandbox(fixture('special'));
   const doc = bo.open(file, A);
   const host = idOf(doc, file, 'Textbox host');
@@ -225,12 +225,10 @@ test('refuse: text box host, tabs-only paragraph, tab/newline in new text; and t
   rep(tabsOnly, '\tabc')();
   rep(tabsOnly, 'xyz\tabc')();
   assert.ok(paragraphs(docXml(file)).some((p) => p.text === 'xyz\tabc'));
-  // new text may not carry a tab or newline
-  refused(file, rep(intro, 'Intro\twith a tab'), /new text has a tab or line break/);
-  refused(file, rep(intro, 'Intro\nwith a newline'), /new text has a tab or line break/);
-  refused(file, rep(intro, 'Intro\r\nwith crlf'), /new text has a tab or line break/);
-  refused(file, () => bo.edit(doc, { op: 'insertAfter', chunk: intro, text: 'a\tb' }, A), /new text has a tab or line break/);
-  refused(file, () => bo.edit(doc, { op: 'insertBefore', chunk: intro, text: 'a\nb' }, A), /new text has a tab or line break/);
+  // new text may not carry a newline (a tab it may: test/docx.test.js)
+  refused(file, rep(intro, 'Intro\nwith a newline'), /new text has a line break: not in v1/);
+  refused(file, rep(intro, 'Intro\r\nwith crlf'), /new text has a line break/);
+  refused(file, () => bo.edit(doc, { op: 'insertBefore', chunk: intro, text: 'a\nb' }, A), /new text has a line break/);
   // an edit that would delete a tab inside a tab-separated paragraph
   const row = idOf(doc, file, 'Name\tValue');
   refused(file, rep(row, 'NameValue\tNote'), /edit removes a tab or line break/);
@@ -757,4 +755,48 @@ test('a non-breaking hyphen is ignored in <w:pPr> and in moved-away text, and a 
   const only = bodyXml(P(NBH)); // no tracked change here: those refuse every edit
   const xAfter = '<w:r><w:noBreakHyphen/><w:t xml:space="preserve">x</w:t></w:r>';
   assert.equal(replaceText(only, paragraphs(only)[0], '-x'), bodyXml(P(xAfter)));
+});
+
+// ---------------------------------------------------------------- 13. delete refuses a paragraph that holds a form piece
+const FORM_PIECE = /paragraph holds a form piece \(a date picker, check box, drop-down, fill-in box or the like\): delete refused, remove it in Word/;
+const FORMTEXT = `${FC('begin', '<w:ffData><w:textInput/></w:ffData>')}${INSTR('FORMTEXT')}${FC('separate')}${T('Ann')}${FC('end')}`;
+const BOXED = (x) => `<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${x}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`;
+const PIECES = {
+  ...Object.fromEntries(Object.entries(FORMS).map(([n, pr]) => [`a content control with ${n}`, SDT(pr, T('val'))])),
+  'an empty date picker': SDT('<w:date/>', ''),
+  'an empty drop-down with no content element': '<w:sdt><w:sdtPr><w:id w:val="3"/><w:dropDownList/></w:sdtPr></w:sdt>',
+  'a form control inside a wrapper control': SDT('<w:richText/>', SDT('<w:date/>', T('May'))),
+  'a form control inside a citation': SDT('<w:citation/>', SDT('<w:date/>', T('May'))),
+  'a form control inside a hyperlink': `<w:hyperlink r:id="r1">${SDT('<w14:checkbox/>', T('x'))}</w:hyperlink>`,
+  'an old-style text field': FORMTEXT,
+  'an old-style check box': CHECKBOX,
+};
+for (const [name, piece] of Object.entries(PIECES)) {
+  test(`refuse: delete of a paragraph that holds ${name}`, () => {
+    const { file } = sandbox(miniDocx(`${P(`${T('Field: ')}${piece}`)}${P(T('tail'))}`));
+    const doc = bo.open(file, A);
+    refused(file, () => bo.edit(doc, { op: 'delete', chunk: doc.ids[0].id }, A), FORM_PIECE);
+    bo.edit(doc, { op: 'delete', chunk: doc.ids[1].id }, A); // the neighbour is free
+  });
+}
+
+test('refuse: delete of a paragraph with a form piece in a text box inside it', () => {
+  for (const piece of [SDT('<w:date/>', T('May')), FORMTEXT]) {
+    const { file } = sandbox(miniDocx(`${P(`${T('host')}${BOXED(P(piece))}`)}${P(T('tail'))}`));
+    const doc = bo.open(file, A);
+    refused(file, () => bo.edit(doc, { op: 'delete', chunk: doc.ids[0].id }, A), FORM_PIECE);
+  }
+});
+
+test('delete: a citation control, an ordinary field and a mere wrapper do not hold a paragraph back', () => {
+  const cite = SDT('<w:id w:val="1"/><w:citation/>', FIELD(T('(Smith 2020)'), 'CITATION Smi20'));
+  const lines = [
+    cite, SDT('<w:citation/><w:lock w:val="sdtLocked"/>', T('x')), FIELD(T('7')), FIELD(T('see'), 'REF a'), FIELD(T('link'), 'HYPERLINK "u"'),
+    '<w:fldSimple w:instr=" PAGE "><w:r><w:t>3</w:t></w:r></w:fldSimple>', SDT('<w:richText/>', T('plain')), '<w:sdt><w:sdtPr/><w:sdtContent/></w:sdt>',
+  ];
+  const { file } = sandbox(miniDocx(`${lines.map((x) => P(`${T('a ')}${x}`)).join('')}${P(T('tail'))}`));
+  const doc = bo.open(file, A);
+  for (const { id } of doc.ids.slice(0, -1)) bo.edit(doc, { op: 'delete', chunk: id }, A);
+  assert.equal(docXml(file), bodyXml(P(T('tail'))));
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });

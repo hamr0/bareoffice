@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- **New text may hold tabs.** `replace`, `insertAfter` and `insertBefore` write
+  each as a Word tab. A tab already in a paragraph still cannot be removed or
+  moved. Line breaks are still refused.
+- **`delete` refuses a paragraph that holds a form piece** (date picker, check
+  box, drop-down, other content control that is more than a wrapper, or an
+  old-style form field): remove it in Word. Citation controls and ordinary
+  fields do not count.
+
 ## [0.1.0] - 2026-12-23
 
 First release. bareoffice is a small library that lets an agent read and edit a

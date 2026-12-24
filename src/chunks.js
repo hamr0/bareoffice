@@ -44,19 +44,23 @@ export function replay(lines) {
   return ids;
 }
 
-/** Longest common subsequence of two string lists, as matched [i, j] pairs. Too big a table: no matches. */
-export function lcs(/** @type {string[]} */ a, /** @type {string[]} */ b) {
+/**
+ * Longest common subsequence of two string lists, as matched [i, j] pairs: the earliest of `b` on a tie. With `weight`
+ * (one whole number for each of `a`), the common subsequence of the greatest total weight. Too big a table: no matches.
+ */
+export function lcs(/** @type {string[]} */ a, /** @type {string[]} */ b, /** @type {number[]|undefined} */ weight = undefined) {
   const w = b.length + 1;
   if ((a.length + 1) * w > 4e7) return [];
   const t = new Uint32Array((a.length + 1) * w);
   for (let i = a.length - 1; i >= 0; i -= 1) {
     for (let j = b.length - 1; j >= 0; j -= 1) {
-      t[i * w + j] = a[i] === b[j] ? t[(i + 1) * w + j + 1] + 1 : Math.max(t[(i + 1) * w + j], t[i * w + j + 1]);
+      const skip = Math.max(t[(i + 1) * w + j], t[i * w + j + 1]);
+      t[i * w + j] = a[i] === b[j] ? Math.max(skip, t[(i + 1) * w + j + 1] + (weight ? weight[i] : 1)) : skip;
     }
   }
   /** @type {[number, number][]} */ const out = [];
   for (let i = 0, j = 0; i < a.length && j < b.length;) {
-    if (a[i] === b[j]) { out.push([i, j]); i += 1; j += 1; } else if (t[(i + 1) * w + j] >= t[i * w + j + 1]) i += 1; else j += 1;
+    if (a[i] === b[j] && t[i * w + j] === t[(i + 1) * w + j + 1] + (weight ? weight[i] : 1)) { out.push([i, j]); i += 1; j += 1; } else if (t[(i + 1) * w + j] >= t[i * w + j + 1]) i += 1; else j += 1;
   }
   return out;
 }

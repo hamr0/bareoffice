@@ -45,6 +45,7 @@ const PROPS = new Set(['w:pPr', 'w:rPr', 'w:smartTagPr', 'w:sdtPr', 'w:sdtEndPr'
 const WRAPPER_PR = new Set(['w:rPr', 'w:alias', 'w:tag', 'w:id', 'w:richText']);
 const FIELD_CHAR = /\sw:fldCharType\s*=\s*(?:"([^"]*)"|'([^']*)')/;
 const SPECIAL = 'the change touches text that Word fills in or keeps in a special form (a field, a form box, an emoji): replace refused';
+const REMOVES = 'edit removes a tab or line break (or a non-breaking hyphen): not in v1';
 const MARK = 'something that is not text (a check box, footnote mark, picture, symbol or equation) sits there: change the words on each side on its own, replace refused';
 
 /**
@@ -117,14 +118,16 @@ export function soundTags(xml) {
  * Throws if a tracked change is outstanding (D33). A stray close tag is ignored: refusing broken tags is D31's job.
  * @param {string} xml
  * @param {Para} p
- * @returns {{plain: Set<number>, marks: number[], before: boolean, after: boolean, cut: boolean}} plain: tagStart of every <w:t> of `p` that
+ * @returns {{plain: Set<number>, marks: number[], before: boolean, after: boolean, cut: boolean, form: boolean}} plain: tagStart of every <w:t> of `p` that
  * replace may change, and of every tab, line break and non-breaking hyphen that sits in a run where replace may add a <w:t>. marks: the offsets in the text of `p`, in order, where something that is not text sits. before / after: the point right before / after `p` is inside a field or a special content control.
- * cut: deleting `p` would take only part of one.
+ * cut: deleting `p` would take only part of one. form: `p` holds a form piece (a content control that is not a mere
+ * wrapper, a citation not counted, or an old-style form field), in a text box inside it too.
  */
 function survey(xml, p) {
   /** @type {Set<number>} */ const plain = new Set();
-  // Open elements. plain: it can hold plain text. form: a content control that is not a mere wrapper. locked: inside one.
-  const open = [{ name: '', plain: false, form: false, locked: false, props: false }]; // props: inside a property element
+  // Open elements. plain: it can hold plain text. form: a content control that is not a mere wrapper, cites: a citation. locked: inside a form one.
+  const open = [{ name: '', plain: false, form: false, cites: false, locked: false, props: false }]; // props: inside a property element
+  let form = false; // `p` holds a form piece
   /** @type {number[]} */ const marks = [];
   let pos = 0; // the text offset reached in `p`
   let seg = 0; // the next segment of `p`; tags and segments both come in document order
@@ -138,7 +141,11 @@ function survey(xml, p) {
     const top = open[open.length - 1];
     if (t.start === p.start) { locked = top.locked || top.form; before = locked || field > 0; }
     if (t.close) {
-      if (top.name === t.name) open.pop();
+      if (top.name === t.name) {
+        open.pop();
+        const sdt = open[open.length - 1]; // at </w:sdtPr> all the control's properties are known
+        if (t.name === 'w:sdtPr' && t.start >= p.start && t.start < p.end && sdt.form && !sdt.cites) form = true;
+      }
     } else {
       if (REVISION.test(t.name)) throw new Error('the document has tracked changes that are not accepted or rejected yet: edit refused, settle them in Word first');
       const own = t.start >= p.start && t.start < p.end;
@@ -146,6 +153,7 @@ function survey(xml, p) {
         while (seg < p.segs.length && p.segs[seg].tagStart < t.start) pos = p.segs[seg++].b;
         if (!top.props && !PROPS.has(t.name) && !HARMLESS.has(t.name) && p.segs[seg]?.tagStart !== t.start) mark();
       }
+      if (own && t.name === 'w:ffData') form = true;
       if (t.name === 'w:fldChar') {
         const m = FIELD_CHAR.exec(xml.slice(t.start, t.end));
         const type = m ? m[1] ?? m[2] : '';
@@ -155,16 +163,17 @@ function survey(xml, p) {
       } else if (own && (t.name === 'w:t' || p.segs[seg]?.tagStart === t.start) && !field && top.name === 'w:r' && top.plain && !top.locked) plain.add(t.start);
       if (top.name === 'w:sdtPr' && !WRAPPER_PR.has(t.name)) {
         open[open.length - 2].form = true;
+        if (t.name === 'w:citation') open[open.length - 2].cites = true;
         if (own) mark(); // such a control is not text, even with no words in it
       }
       if (!t.empty) {
         const carries = t.name === 'w:p' || (CARRIES.has(t.name) && top.plain && top.name !== 'w:r');
-        open.push({ name: t.name, plain: carries, form: false, locked: top.locked || top.form, props: top.props || PROPS.has(t.name) });
+        open.push({ name: t.name, plain: carries, form: false, cites: false, locked: top.locked || top.form, props: top.props || PROPS.has(t.name) });
       }
     }
     if (t.end === p.end) after = locked || field > 0;
   }
-  return { plain, marks, before, after, cut: before || after || stray };
+  return { plain, marks, before, after, cut: before || after || stray, form };
 }
 
 /**
@@ -346,13 +355,13 @@ function rawIndex(raw) {
 }
 
 /**
- * Text an agent may write: no tab or line break (v1), nothing XML cannot hold, no lone surrogate.
+ * Text an agent may write: no line break (v1), nothing XML cannot hold, no lone surrogate.
  * @param {unknown} text
  * @returns {asserts text is string}
  */
 export function checkText(text) {
   if (typeof text !== 'string') throw new Error('new text must be a string');
-  if (/[\t\n\r]/.test(text)) throw new Error('new text has a tab or line break: not in v1');
+  if (/[\n\r]/.test(text)) throw new Error('new text has a line break: not in v1');
   if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text)) {
     throw new Error('new text has a character XML cannot hold');
   }
@@ -372,6 +381,11 @@ function keepSpaces(tag) {
   }
   return tag.replace(/^<w:t/, '<w:t xml:space="preserve"');
 }
+
+/** New text as run content: the words in <w:t>, a <w:tab/> for each tab. @param {string} text */
+const runText = (text) => text.split('\t')
+  .map((x, i, all) => (x || all.length === 1 ? `<w:t xml:space="preserve">${encode(x)}</w:t>` : ''))
+  .join('<w:tab/>');
 
 // One word, or one character of anything else (a space, a mark, a tab). Chinese, Japanese and Thai write no spaces: one character each.
 const WORD = /(?:(?![\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}])[\p{L}\p{M}\p{N}_])+|[^]/gu;
@@ -437,22 +451,51 @@ function compare(old, next, at) {
   return out;
 }
 
+const FIXED_WEIGHT = 1e5; // one tab kept outweighs every word lcs can compare
+
 /**
- * The changes of a whole paragraph. Tabs and line breaks (and "-", if the paragraph holds a non-breaking hyphen) can
- * be neither written nor removed, so when both texts have the same ones in the same order they are paired up first
- * and only what lies between them is compared. Otherwise the texts are compared whole, and the checks refuse.
+ * Which tab, line break or "-" of `next` is each tab, line break and non-breaking hyphen of `p`, as [old offset, new
+ * offset] pairs. `next` may hold more of them (new tabs): of the ways to pair, the one that keeps the most words
+ * between the same two, and on a tie the earliest in `next`. Too long for lcs: the earliest. Throws if one is gone.
+ * @param {Para} p
+ * @param {string} next
+ * @returns {number[][]}
+ */
+function pairFixed(p, next) {
+  const fixed = p.segs.filter((s) => s.kind === 'fixed');
+  let from = 0;
+  const earliest = fixed.map((s) => {
+    const at = next.indexOf(s.text, from);
+    if (at < 0) throw new Error(REMOVES);
+    from = at + 1;
+    return [s.a, at];
+  });
+  const kinds = new Set(fixed.map((s) => s.text));
+  if ([...next].filter((c) => kinds.has(c)).length === fixed.length) return earliest; // no other way
+  // the words and marks of each, with where each starts; spaces say nothing about which tab is which
+  const tokens = (/** @type {string} */ text) => [...text.matchAll(WORD)].filter((m) => /\S/.test(m[0]) || kinds.has(m[0]));
+  const a = tokens(p.text);
+  const b = tokens(next);
+  const stays = new Set(fixed.map((s) => s.a));
+  const weight = a.map((m) => (stays.has(m.index) ? FIXED_WEIGHT : 1));
+  const pairs = lcs(a.map((m) => m[0]), b.map((m) => m[0]), weight).filter(([i]) => stays.has(a[i].index)).map(([i, j]) => [a[i].index, b[j].index]);
+  return pairs.length === fixed.length ? pairs : earliest;
+}
+
+/**
+ * The changes of a whole paragraph. Tabs, line breaks and non-breaking hyphens already in it can be neither removed nor
+ * moved, so they are paired with their places in the new text first (pairFixed) and only what lies between them is
+ * compared. A tab the new text has besides those is new text.
  * @param {Para} p
  * @param {string} next
  */
 function changesOf(p, next) {
-  const fixed = p.segs.some((s) => s.kind === 'fixed' && s.text === '-') ? /([\t\n\r-])/ : /([\t\n\r])/;
-  let a = p.text.split(fixed); // text, separator, text, ...
-  let b = next.split(fixed);
-  if (a.length !== b.length || a.some((x, i) => i % 2 && x !== b[i])) { a = [p.text]; b = [next]; }
   let at = 0;
-  return a.flatMap((x, i) => {
-    const found = i % 2 ? [] : compare(x, b[i], at);
-    at += x.length;
+  let from = 0;
+  return [...pairFixed(p, next), [p.text.length, next.length]].flatMap(([a, b]) => {
+    const found = compare(p.text.slice(at, a), next.slice(from, b), at);
+    at = a + 1;
+    from = b + 1;
     return found;
   });
 }
@@ -515,7 +558,7 @@ function fit(p, plain, marks, change) {
   /** @type {Seg[]} */ const around = [];
   for (let i = firstFrom(p.segs, lo, (s) => s.b); i < p.segs.length && p.segs[i].a <= hi; i += 1) around.push(p.segs[i]);
   const ok = (/** @type {Seg} */ s) => plain.has(s.tagStart);
-  if (around.some((s) => s.kind === 'fixed' && s.a >= lo && s.b <= hi)) return 'edit removes a tab or line break (or a non-breaking hyphen): not in v1';
+  if (around.some((s) => s.kind === 'fixed' && s.a >= lo && s.b <= hi)) return REMOVES;
   // no special character may be removed, and none may be written between two of them
   if (around.some((s) => s.kind === 't' && s.a < hi && s.b > lo && s.b > s.a && !ok(s))) return SPECIAL;
   // nothing that is not text may be reached across; new characters exactly at it, between plain ones, have no side
@@ -537,7 +580,8 @@ function fit(p, plain, marks, change) {
 /**
  * Replace a paragraph's text in place. Each separate change is checked and written on its own: its new characters
  * land in the run where it starts (beside a tab, line break or hyphen, in a new <w:t> in that one's run), so unchanged
- * words keep their run, their formatting and their original XML spelling. All changes are made, or none.
+ * words keep their run, their formatting and their original XML spelling. A tab in new text is written as <w:tab/>
+ * in that run. All changes are made, or none.
  * @param {string} xml
  * @param {Para} p
  * @param {string} next
@@ -552,7 +596,7 @@ export function replaceText(xml, p, next) {
   if (!p.segs.length) {
     checkText(next);
     if (after) throw new Error(SPECIAL); // the new run would go at the end of the paragraph
-    const run = `<w:r><w:t xml:space="preserve">${encode(next)}</w:t></w:r>`;
+    const run = `<w:r>${runText(next)}</w:r>`;
     return p.end === p.openEnd
       ? `${xml.slice(0, p.start)}${xml.slice(p.start, p.openEnd - 2)}>${run}</w:p>${xml.slice(p.end)}`
       : `${xml.slice(0, p.end - 6)}${run}${xml.slice(p.end - 6)}`;
@@ -560,7 +604,7 @@ export function replaceText(xml, p, next) {
   const changes = changesOf(p, next);
   let min = 0;
   const fitted = changes.map((c, i) => {
-    checkText(c.repl); // tabs and line breaks may stay where they are, but cannot be written
+    checkText(c.repl); // a line break may stay where it is, but cannot be written
     let why = '';
     for (const at of places(old, c, min, changes[i + 1]?.lo ?? old.length)) {
       const got = fit(p, plain, marks, at);
@@ -575,7 +619,7 @@ export function replaceText(xml, p, next) {
   for (const { lo, hi, repl, into, around } of fitted) {
     if (into.kind === 'fixed') {
       const at = into.b === lo ? xml.indexOf('>', into.tagStart) + 1 : into.tagStart;
-      splices.push([at, at, `<w:t xml:space="preserve">${encode(repl)}</w:t>`]);
+      splices.push([at, at, runText(repl)]);
       continue;
     }
     for (const s of around) {
@@ -590,15 +634,21 @@ export function replaceText(xml, p, next) {
     const tagStart = s.tagStart; const innerStart = /** @type {number} */ (s.innerStart); const innerEnd = /** @type {number} */ (s.innerEnd);
     const raw = xml.slice(innerStart, innerEnd);
     const at = rawIndex(raw);
-    let inner = '';
+    const pieces = ['']; // the new content of this <w:t>, cut where a tab is written
     let from = 0;
     for (const c of list) {
-      inner += raw.slice(from, at(c.lo)) + encode(c.repl);
+      const [head, ...rest] = c.repl.split('\t').map(encode);
+      pieces[pieces.length - 1] += raw.slice(from, at(c.lo)) + head;
+      pieces.push(...rest);
       from = at(c.hi);
     }
-    inner += raw.slice(from);
-    if (/^\s|\s$/.test(decode(inner))) splices.push([tagStart, innerStart, keepSpaces(xml.slice(tagStart, innerStart))]);
-    splices.push([innerStart, innerEnd, inner]);
+    pieces[pieces.length - 1] += raw.slice(from);
+    const tag = xml.slice(tagStart, innerStart);
+    splices.push([tagStart, innerEnd + '</w:t>'.length, pieces.map((x, i) => {
+      if (!x && pieces.length > 1) return ''; // no empty <w:t> beside a new tab
+      const open = i ? '<w:t xml:space="preserve">' : tag;
+      return `${/^\s|\s$/.test(decode(x)) ? keepSpaces(open) : open}${x}</w:t>`;
+    }).join('<w:tab/>')]);
   }
   splices.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
   const out = [];
@@ -640,7 +690,7 @@ function lookOf(body) {
 /** A new paragraph holding `text`, with the look of `ref` (lookOf). */
 function newParagraph(xml, ref, text) {
   checkText(text);
-  return `<w:p>${lookOf(xml.slice(ref.openEnd, ref.end))}<w:r><w:t xml:space="preserve">${encode(text)}</w:t></w:r></w:p>`;
+  return `<w:p>${lookOf(xml.slice(ref.openEnd, ref.end))}<w:r>${runText(text)}</w:r></w:p>`;
 }
 
 /** @param {string} xml @param {Para} p @param {string} text @param {'before'|'after'} side */
@@ -657,7 +707,9 @@ export const insertBefore = (xml, p, text) => insert(xml, p, text, 'before');
 
 /** @param {string} xml @param {Para} p */
 export function deleteParagraph(xml, p) {
-  if (survey(xml, p).cut) throw new Error('paragraph is part of a field or a special content control: delete refused');
+  const { cut, form } = survey(xml, p);
+  if (cut) throw new Error('paragraph is part of a field or a special content control: delete refused');
+  if (form) throw new Error('paragraph holds a form piece (a date picker, check box, drop-down, fill-in box or the like): delete refused, remove it in Word');
   if (/<w:sectPr/.test(xml.slice(p.start, p.end))) throw new Error('paragraph holds a section break: delete refused');
   if (p.mustStay) throw new Error(`last paragraph in a ${p.mustStay}: delete refused`);
   return xml.slice(0, p.start) + xml.slice(p.end);

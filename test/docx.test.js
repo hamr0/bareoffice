@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as docx from '../src/docx.js';
 import * as bo from '../src/index.js';
-import { A, FC, T, bodyXml, docXml, fixture, miniDocx, refused, sandbox } from './helpers.js';
+import { A, FC, T, bodyXml, docXml, fixture, logLines, miniDocx, refused, sandbox } from './helpers.js';
 
 const { paragraphs, replaceText, deleteParagraph, insertAfter } = docx;
 
@@ -46,7 +46,7 @@ test('new text: characters XML cannot hold are refused', () => {
   for (const bad of ['a\u0000b', 'a\u0008b', 'a\u001Fb', 'a￾b', 'lone \uD83D high', 'lone \uDE00 low']) {
     assert.throws(() => replaceText(xml, paras[0], bad), /character XML cannot hold/, JSON.stringify(bad));
   }
-  assert.throws(() => replaceText(xml, paras[0], 'a\rb'), /tab or line break/);
+  assert.throws(() => replaceText(xml, paras[0], 'a\rb'), /new text has a line break/);
   assert.throws(() => replaceText(xml, paras[0], /** @type {any} */ (42)), /must be a string/);
   assert.equal(paragraphs(replaceText(xml, paras[0], 'ok \u{1F600} <&>'))[0].text, 'ok \u{1F600} <&>');
 });
@@ -465,4 +465,127 @@ test('generated: any word edits read as asked, and unchanged words keep their ru
 
 test('tabs stay put while the words on both sides of one trade places', () => {
   same(`<w:r><w:t>red</w:t><w:tab/><w:t>blue</w:t></w:r>`, 'blue\tred', `<w:r><w:t>blue</w:t><w:tab/><w:t>red</w:t></w:r>`);
+});
+
+// New text may hold tabs: each is written as <w:tab/> in the run that takes the words, never as a character in a <w:t>.
+const TB = '<w:tab/>';
+const WT = (t) => `<w:t>${t}</w:t>`;
+
+test('a new tab: inside, at the start, at the end, alone, and two side by side', () => {
+  const r = (x) => `<w:r>${x}</w:r>`;
+  same(run('ab'), 'a\tb', r(`${WT('a')}${TB}<w:t xml:space="preserve">b</w:t>`));
+  same(run('ab'), '\tab', r(`${TB}<w:t xml:space="preserve">ab</w:t>`));
+  same(run('ab'), 'ab\t', r(`${WT('ab')}${TB}`));
+  same(run('ab'), '\t', r(TB));
+  same(run('ab'), '\t\t', r(`${TB}${TB}`));
+  same(run('ab'), 'a\t\tb', r(`${WT('a')}${TB}${TB}<w:t xml:space="preserve">b</w:t>`));
+  same(run('one two three'), 'one\ttwo\tthree', r(`${WT('one')}${TB}<w:t xml:space="preserve">two</w:t>${TB}<w:t xml:space="preserve">three</w:t>`));
+});
+
+test('a new tab: spaces at the edge of every piece are preserved, entities stay as written', () => {
+  same(run('a  b'), 'a \t b', `<w:r><w:t xml:space="preserve">a </w:t>${TB}<w:t xml:space="preserve"> b</w:t></w:r>`);
+  same(run('x &#8212; &#38; y'), 'x —\t& y', `<w:r><w:t>x &#8212;</w:t>${TB}<w:t xml:space="preserve">&#38; y</w:t></w:r>`);
+  same(run('ab'), 'a<\t>&b', `<w:r><w:t>a&lt;</w:t>${TB}<w:t xml:space="preserve">&gt;&amp;b</w:t></w:r>`);
+});
+
+test('two blanks on one line: the values and the new tab between them, each old tab and label where it was', () => {
+  const line = `${T('Item:', BOLD)}${TAB}${T('Size:', BIG)}${TAB}`;
+  // "Size:" starts right where the value goes, so the value joins its run, as words do there
+  same(line, 'Item:\tLamp\tSize:\tLarge',
+    `${T('Item:', BOLD)}${TAB}<w:r>${BIG}${W('Lamp')}${TB}${W('Size:')}</w:r><w:r>${U}<w:tab/>${W('Large')}</w:r>`);
+  // the same with all in one run
+  same(`<w:r>${WT('Item:')}${TB}${WT('Size:')}${TB}</w:r>`, 'Item:\tLamp\tSize:\tLarge',
+    `<w:r>${WT('Item:')}${TB}${WT('Lamp')}${TB}${W('Size:')}${TB}${W('Large')}</w:r>`);
+  // a tab in front of each label: the old ones stay before the same words
+  same(`${T('a')}${TAB}${T('end', RED)}`, 'a\tnew\tend', `${T('a')}<w:r>${U}<w:tab/></w:r>${T('new', RED).replace('</w:r>', `${TB}${W('end')}</w:r>`)}`);
+});
+
+test('a new tab beside an existing one, and between two looks', () => {
+  same(`${TAB}${T('x')}`, '\t\tx', `${TAB}<w:r>${TB}<w:t xml:space="preserve">x</w:t></w:r>`);
+  same(TAB, '\t\t', `<w:r>${U}<w:tab/>${TB}</w:r>`);
+  same(TAB, 'a\t\t\tb', `<w:r>${U}${W('a')}<w:tab/>${TB}${TB}${W('b')}</w:r>`);
+  // on the border of two looks: the run that starts there takes it, as for words
+  same(`${T('red', RED)}${T('big', BIG)}`, 'red\tbig', `${T('red', RED)}<w:r>${BIG}${TB}<w:t xml:space="preserve">big</w:t></w:r>`);
+  // words kept between old and new tabs keep their runs
+  same(`${T('one ', RED)}${TAB}${T('two', BIG)}`, 'one \tx\ty two', `${T('one ', RED)}<w:r>${U}<w:tab/></w:r><w:r>${BIG}${W('x')}${TB}${W('y two')}</w:r>`);
+});
+
+test('tabs already there cannot go: fewer of them, or out of order with a line break, is refused', () => {
+  const br = '<w:r><w:br/></w:r>';
+  const line = `${T('a')}${TAB}${T('b')}${br}${T('c')}`;
+  for (const next of ['a\tbc', 'ab\nc', 'a\nb\tc', 'a b\t\tc']) assert.throws(() => edited(line, next), /removes a tab or line break/, next);
+  assert.throws(() => edited(line, 'a\tb\n\nc'), /new text has a line break/);
+  assert.equal(paragraphs(edited(line, 'a\t\tb\n\tc'))[0].text, 'a\t\tb\n\tc');
+});
+
+test('a paragraph with a non-breaking hyphen takes new tabs and new hyphens', () => {
+  const nbh = '<w:r><w:noBreakHyphen/></w:r>';
+  same(`${T('co')}${nbh}${T('op')}`, 'a-b\tco-op', `<w:r><w:t xml:space="preserve">a-b</w:t>${TB}<w:t xml:space="preserve">co</w:t></w:r>${nbh}${T('op')}`);
+  // a typed hyphen never takes the place the non-breaking one needs
+  same(`${T('w x-')}${nbh}`, '-w x-', `${T('-w x')}${nbh}`);
+});
+
+test('a tab already there outweighs any number of words: it keeps a place even when the words swap sides', () => {
+  same(`<w:r>${WT('q')}${TB}${WT('a b c')}</w:r>`, 'a b c\tq\ty',
+    `<w:r>${WT('a b c')}${TB}<w:t xml:space="preserve">q</w:t>${TB}${WT('y')}</w:r>`);
+});
+
+test('a new tab next to a field, a form piece or a mark: on the plain side, or refused', () => {
+  for (const piece of [FIELD, SIMPLE, DATE]) {
+    same(`${T('a ')}${piece}`, 'a\t 7', `<w:r><w:t xml:space="preserve">a</w:t>${TB}<w:t xml:space="preserve"> </w:t></w:r>${piece}`);
+    same(`${piece}${T(' end')}`, '7\t end', `${piece}<w:r>${TB}<w:t xml:space="preserve"> end</w:t></w:r>`);
+    assert.throws(() => edited(`${T('a ')}${piece}`, 'a 7\t'), /special form/);
+    assert.throws(() => edited(piece, '\t7'), /special form/);
+    assert.throws(() => edited(`${T('a ')}${piece}`, 'a \t7\t'), /special form/);
+  }
+  const sym = '<w:r><w:sym w:char="F0FE"/></w:r>';
+  assert.throws(() => edited(`${T('cat')}${sym}${T('sat')}`, 'cat\tsat'), /not text/);
+  assert.throws(() => edited(`${T('cat')}${sym}${T(' sat')}`, 'cat\t sat'), /not text/); // exactly at the mark
+  // a change that ends at the mark is written on that side of it
+  same(`${T('cat')}${sym}${T(' sat')}`, 'ca\t sat', `<w:r><w:t xml:space="preserve">ca</w:t>${TB}</w:r>${sym}${T(' sat')}`);
+  same(`${TAB}${sym}`, '\t\t', `<w:r>${U}<w:tab/>${TB}</w:r>${sym}`);
+  // an existing tab inside a field stays untouched; the new one goes in the plain text
+  const inField = `${FC('begin')}${FC('separate')}<w:r><w:tab/></w:r>${FC('end')}`;
+  same(`${inField}${T('ab')}`, '\ta\tb', `${inField}<w:r><w:t xml:space="preserve">a</w:t>${TB}<w:t xml:space="preserve">b</w:t></w:r>`);
+});
+
+test('a new tab in an empty paragraph, and in an inserted one with the reference paragraph\'s look', () => {
+  const look = '<w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs><w:jc w:val="center"/></w:pPr>';
+  const made = `<w:r>${TB}<w:t xml:space="preserve">a </w:t>${TB}</w:r>`;
+  const empty = ps(`<w:p>${look}</w:p><w:p/>`);
+  assert.equal(replaceText(empty.xml, empty.paras[0], '\ta \t'), bodyXml(`<w:p>${look}${made}</w:p><w:p/>`));
+  assert.equal(replaceText(empty.xml, empty.paras[1], '\t'), bodyXml(`<w:p>${look}</w:p><w:p><w:r>${TB}</w:r></w:p>`));
+  const ref = `<w:p>${look}${run('ref')}</w:p>`;
+  const { xml, paras } = ps(ref);
+  assert.equal(insertAfter(xml, paras[0], '\ta \t'), bodyXml(`${ref}<w:p>${look}${made}</w:p>`));
+  assert.equal(docx.insertBefore(xml, paras[0], '\ta \t'), bodyXml(`<w:p>${look}${made}</w:p>${ref}`));
+});
+
+test('tabs through edit(): ledger and history hold the text with its tabs, and verify is ok', () => {
+  const { file } = sandbox(miniDocx(`<w:p>${T('Item:')}${TAB}${T('Size:')}${TAB}</w:p>`));
+  const doc = bo.open(file, A);
+  const [id] = doc.ids.map((x) => x.id);
+  const text = 'Item:\tLamp\tSize:\tLarge';
+  bo.edit(doc, { op: 'replace', chunk: id, text }, A);
+  bo.edit(doc, { op: 'insertAfter', chunk: id, text: 'Qty:\t2' }, A);
+  bo.edit(doc, { op: 'insertBefore', chunk: id, text: '\tForm' }, A);
+  assert.deepEqual(paragraphs(docXml(file)).map((p) => p.text), ['\tForm', text, 'Qty:\t2']);
+  assert.doesNotMatch(docXml(file), /\t/);
+  assert.deepEqual(bo.history(file).slice(1).map((e) => e.changes[0].after_text), [text, 'Qty:\t2', '\tForm']);
+  assert.ok(Object.values(logLines(file)[1].text).includes(text));
+  assert.equal(bo.find(doc, 'Lamp\tSize')[0].chunk, id);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('hundreds of tabs: new ones are paired and written, and a very long paragraph still is', () => {
+  for (const n of [500, 4000]) { // 4000: too big for one lcs table, the earliest pairing is taken
+    const xml = bodyXml(`<w:p><w:r>${`${WT('word ')}${TB}`.repeat(n)}</w:r></w:p>`);
+    const next = `${'word \tnew\t'.repeat(n)}`;
+    const start = process.cpuUsage();
+    const out = replaceText(xml, paragraphs(xml)[0], next);
+    const used = process.cpuUsage(start);
+    assert.equal(paragraphs(out)[0].text, next);
+    assert.ok(docx.soundTags(out));
+    assert.ok((used.user + used.system) / 1000 < 10000, `${n} tabs took ${(used.user + used.system) / 1000} ms CPU`);
+  }
 });
