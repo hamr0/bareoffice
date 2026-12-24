@@ -513,7 +513,14 @@ test('a new tab beside an existing one, and between two looks', () => {
 test('tabs already there cannot go: fewer of them, or out of order with a line break, is refused', () => {
   const br = '<w:r><w:br/></w:r>';
   const line = `${T('a')}${TAB}${T('b')}${br}${T('c')}`;
-  for (const next of ['a\tbc', 'ab\nc', 'a\nb\tc', 'a b\t\tc']) assert.throws(() => edited(line, next), /removes a tab or line break/, next);
+  const says = (next, message) => assert.throws(() => edited(line, next), { message }, next);
+  const gone = (what) => `edit removes ${what}: all of them must stay, in order: not in v1`;
+  says('ab\nc', gone('a tab (the paragraph has 1, the new text 0)'));
+  says('a\tbc', gone('a line break (the paragraph has 1, the new text 0)'));
+  says('a b\t\tc', gone('a line break (the paragraph has 1, the new text 0)')); // more tabs than before make up for nothing
+  says('abc', gone('a tab (the paragraph has 1, the new text 0) and a line break (the paragraph has 1, the new text 0)'));
+  // enough of each, out of order: only the kinds the paragraph has are named
+  for (const next of ['a\nb\tc', 'a\nb\t\tc']) says(next, "edit moves a tab or line break: all of them must stay, in the paragraph's order: not in v1");
   assert.throws(() => edited(line, 'a\tb\n\nc'), /new text has a line break/);
   assert.equal(paragraphs(edited(line, 'a\t\tb\n\tc'))[0].text, 'a\t\tb\n\tc');
 });

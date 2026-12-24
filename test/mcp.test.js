@@ -145,6 +145,11 @@ describe('mcp', { concurrency: true, timeout: 120_000 }, () => {
     }, { open: false });
   });
 
+  test('the edit description says what a replace keeps', () => {
+    const edit = createTools({ actor: 'x' }).find((t) => t.name === 'edit');
+    assert.match(edit.description, / In a replace, the words left unchanged keep their look \(bold, colour, size\)\. /);
+  });
+
   test('a plain job: open, find, cite, check the quote, edit, verify, history, all under the start-up name', () => session(async ({ s, file, b }) => {
     const opened = await s.ok('open', { file });
     assert.deepEqual([opened.paragraphs, opened.readOnly, opened.loggedAs, opened.note], [3, false, 'hostile', undefined]);
@@ -239,7 +244,12 @@ describe('mcp', { concurrency: true, timeout: 120_000 }, () => {
     const ids = await s.open(file);
     await s.no('edit', { file, edits: [replace('nosuchid', 'x')] }, /no such chunk: nosuchid/);
     await s.no('cite', { file, chunk: 'nosuchid', quote: 'Alpha' }, /no such chunk/);
-    assert.deepEqual((await s.ok('history', { file, chunk: 'nosuchid' })), { total: 0, events: [] });
+    // nothing for the chunk is not an empty log: the note says so, and how long the log is
+    const note = (n) => ({ total: 0, events: [], note: `nothing is logged for this chunk; the log of the whole document has ${n} (call history without "chunk")` });
+    assert.deepEqual(await s.ok('history', { file, chunk: 'nosuchid' }), note('1 event'));
+    await s.ok('cite', { file, chunk: (await s.open(file))[0], quote: 'Alpha' });
+    assert.deepEqual(await s.ok('history', { file, chunk: 'nosuchid' }), note('3 events'));
+    assert.equal('note' in await s.ok('history', { file }), false);
     await s.no('find', { file, text: '' }, /non-empty/);
     await s.no('cite', { file, chunk: ids[0], quote: '' }, /non-empty/);
     assert.equal((await s.no('cite', { file, chunk: 'z'.repeat(5000), quote: 'a' }, /no such chunk/)).length, 2000);

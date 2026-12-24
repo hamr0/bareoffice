@@ -12,7 +12,8 @@
 - **An MCP server** (`src/mcp/server.js --actor <name> [--folder <path>]`) with
   eight tools named as the library's functions. `edit` takes up to 50 changes
   and answers with what was added or changed; `read` and `history` come in
-  pages. No new dependency.
+  pages. A `history` of a chunk with nothing logged says so in a `note`, with
+  the number of events in the whole document's log. No new dependency.
 - **`read(doc, from?, to?)`** returns the chunk ID, address and text of every
   paragraph, or of a stretch of them. It writes nothing.
 - **`edit` takes a list of edits.** All are checked before any is written, and
@@ -28,6 +29,9 @@
 - **New text may hold tabs.** `replace`, `insertAfter` and `insertBefore` write
   each as a Word tab. A tab already in a paragraph still cannot be removed or
   moved. Line breaks are still refused.
+- **The refusal for a removed or moved tab, line break or non-breaking hyphen
+  says what is wrong:** which kind is missing and how many the paragraph and
+  the new text have, or that their order does not fit.
 - **`delete` refuses a paragraph that holds a form piece** (date picker, check
   box, drop-down, other content control that is more than a wrapper, or an
   old-style form field): remove it in Word. Citation controls and ordinary

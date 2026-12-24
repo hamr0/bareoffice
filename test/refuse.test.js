@@ -229,7 +229,7 @@ test('refuse: text box host, tabs-only paragraph, newline in new text; and the a
   refused(file, rep(host, 'Replacement for the host.'), /paragraph holds a text box: edit refused/);
   refused(file, () => bo.edit(doc, { op: 'delete', chunk: host }, A), /edit would not apply cleanly: refused/);
   // tabs-only paragraph (regression for the earlier bug): the tab cannot go; words may be written beside it
-  refused(file, rep(tabsOnly, 'abc'), /edit removes a tab or line break/);
+  refused(file, rep(tabsOnly, 'abc'), /edit removes a tab \(the paragraph has 1, the new text 0\)/);
   refused(file, rep(tabsOnly, '\t'), /edit changes nothing/);
   rep(tabsOnly, '\tabc')();
   rep(tabsOnly, 'xyz\tabc')();
@@ -240,7 +240,7 @@ test('refuse: text box host, tabs-only paragraph, newline in new text; and the a
   refused(file, () => bo.edit(doc, { op: 'insertBefore', chunk: intro, text: 'a\nb' }, A), /new text has a line break/);
   // an edit that would delete a tab inside a tab-separated paragraph
   const row = idOf(doc, file, 'Name\tValue');
-  refused(file, rep(row, 'NameValue\tNote'), /edit removes a tab or line break/);
+  refused(file, rep(row, 'NameValue\tNote'), /edit removes a tab \(the paragraph has 2, the new text 1\)/);
   // allowed neighbours: a word change that keeps the tabs, and an edit inside the text box's own paragraph
   bo.edit(doc, { op: 'replace', chunk: row, text: 'Name\tVal\tNote' }, A);
   assert.equal(paragraphs(docXml(file)).find((p) => p.text.startsWith('Name')).text, 'Name\tVal\tNote');
@@ -748,7 +748,7 @@ test('a non-breaking hyphen is read as "-", stays where it is, and cannot be rem
   assert.equal(bo.find(doc, 'co-op')[0].chunk, id);
   assert.deepEqual(bo.find(doc, 'coop'), []);
   refused(file, rep('the co-op shop'), /edit changes nothing/);
-  for (const text of ['the coop shop', 'the co op shop']) refused(file, rep(text), /removes a tab or line break \(or a non-breaking hyphen\)/);
+  for (const text of ['the coop shop', 'the co op shop']) refused(file, rep(text), /removes a non-breaking hyphen "-" \(the paragraph has 1, the new text 0\)/);
   rep('our co-op shop')();
   rep('our co-op store')();
   assert.equal(docXml(file), bodyXml(P(`${T('our co')}${NBH}${T('op store')}`)));

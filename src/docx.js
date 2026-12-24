@@ -49,7 +49,8 @@ const PROPS = new Set(['w:pPr', 'w:rPr', 'w:smartTagPr', 'w:sdtPr', 'w:sdtEndPr'
 const WRAPPER_PR = new Set(['w:rPr', 'w:alias', 'w:tag', 'w:id', 'w:richText']);
 const FIELD_CHAR = /\sw:fldCharType\s*=\s*(?:"([^"]*)"|'([^']*)')/;
 const SPECIAL = 'the change touches text that Word fills in or keeps in a special form (a field, a form box, an emoji): replace refused';
-const REMOVES = 'edit removes a tab or line break (or a non-breaking hyphen): not in v1';
+// The characters of the 'fixed' segments, as the refusal below names them.
+const FIXED = { '\t': 'tab', '\n': 'line break', '-': 'non-breaking hyphen' };
 const MARK = 'something that is not text (a check box, footnote mark, picture, symbol or equation) sits there: change the words on each side on its own, replace refused';
 
 /**
@@ -458,6 +459,22 @@ function compare(old, next, at) {
 const FIXED_WEIGHT = 1e5; // one tab kept outweighs every word lcs can compare
 
 /**
+ * The refusal for a `next` that cannot hold the paragraph's tabs, line breaks and non-breaking hyphens in order:
+ * which are missing and by how much, or, when there are enough of each, that the order is wrong.
+ * @param {string[]} had their characters, in the paragraph's order
+ * @param {string} next
+ */
+function fixedRefusal(had, next) {
+  const count = (/** @type {string[]} */ list, /** @type {string} */ c) => list.filter((x) => x === c).length;
+  const now = [...next];
+  const mine = Object.entries(FIXED).filter(([c]) => had.includes(c))
+    .map(([c, name]) => ({ name, shown: c === '-' ? `${name} "-"` : name, was: count(had, c), is: count(now, c) }));
+  const short = mine.filter((k) => k.is < k.was).map((k) => `a ${k.shown} (the paragraph has ${k.was}, the new text ${k.is})`);
+  if (short.length) return `edit removes ${short.join(' and ')}: all of them must stay, in order: not in v1`;
+  return `edit moves a ${mine.map((k) => k.name).join(' or ')}: all of them must stay, in the paragraph's order: not in v1`;
+}
+
+/**
  * Which tab, line break or "-" of `next` is each tab, line break and non-breaking hyphen of `p`, as [old offset, new
  * offset] pairs. `next` may hold more of them (new tabs): of the ways to pair, the one that keeps the most words
  * between the same two, and on a tie the earliest in `next`. Too long for lcs: the earliest. Throws if one is gone.
@@ -470,7 +487,7 @@ function pairFixed(p, next) {
   let from = 0;
   const earliest = fixed.map((s) => {
     const at = next.indexOf(s.text, from);
-    if (at < 0) throw new Error(REMOVES);
+    if (at < 0) throw new Error(fixedRefusal(fixed.map((x) => x.text), next));
     from = at + 1;
     return [s.a, at];
   });
@@ -562,7 +579,8 @@ function fit(p, plain, marks, change) {
   /** @type {Seg[]} */ const around = [];
   for (let i = firstFrom(p.segs, lo, (s) => s.b); i < p.segs.length && p.segs[i].a <= hi; i += 1) around.push(p.segs[i]);
   const ok = (/** @type {Seg} */ s) => plain.has(s.tagStart);
-  if (around.some((s) => s.kind === 'fixed' && s.a >= lo && s.b <= hi)) return REMOVES;
+  // only a place that places() slid to can cover one, and replaceText reports the reason of the first place alone
+  if (around.some((s) => s.kind === 'fixed' && s.a >= lo && s.b <= hi)) return 'covers a tab, line break or hyphen';
   // no special character may be removed, and none may be written between two of them
   if (around.some((s) => s.kind === 't' && s.a < hi && s.b > lo && s.b > s.a && !ok(s))) return SPECIAL;
   // nothing that is not text may be reached across; new characters exactly at it, between plain ones, have no side

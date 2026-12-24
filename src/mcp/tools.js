@@ -90,7 +90,7 @@ export function createTools({ actor, folder }) {
     },
     {
       name: 'edit',
-      description: `Change an open document. Takes a list of edits, applied in order; all are checked before any is written, and one refused edit means nothing was written. replace: new text for a paragraph. insertAfter / insertBefore: a new paragraph next to one. delete: remove a paragraph. "chunk" is a chunk ID from open, read or find. "text" is the whole new text of the paragraph; a tab is "\\t", no line breaks. Several insertAfter on the same paragraph land in reverse order: to add lines A, B, C after a paragraph, give them as C, B, A, and look at "changed" in the answer to see the order. At most ${MAX_EDITS} edits a call. No tool can accept or reject tracked changes. ${UNTRUSTED}`,
+      description: `Change an open document. Takes a list of edits, applied in order; all are checked before any is written, and one refused edit means nothing was written. replace: new text for a paragraph. insertAfter / insertBefore: a new paragraph next to one. delete: remove a paragraph. "chunk" is a chunk ID from open, read or find. "text" is the whole new text of the paragraph; a tab is "\\t", no line breaks. In a replace, the words left unchanged keep their look (bold, colour, size). Several insertAfter on the same paragraph land in reverse order: to add lines A, B, C after a paragraph, give them as C, B, A, and look at "changed" in the answer to see the order. At most ${MAX_EDITS} edits a call. No tool can accept or reject tracked changes. ${UNTRUSTED}`,
       inputSchema: obj({
         file: str,
         edits: { type: 'array', minItems: 1, maxItems: MAX_EDITS, items: obj({ op: { type: 'string', enum: ['replace', 'insertAfter', 'insertBefore', 'delete'] }, chunk: str, text: str }, ['op', 'chunk']) },
@@ -130,9 +130,13 @@ export function createTools({ actor, folder }) {
       description: `The log of a document: who did what and when, with the words before and after. Whole document, or one chunk. A long result has "next": call history again with from set to it (from counts events, starting at 1). ${UNTRUSTED}`,
       inputSchema: obj({ file: str, chunk: str, from: int }, ['file']),
       run: ({ file, chunk, from = 1 }) => {
-        const all = history(resolve(file), chunk);
+        const real = resolve(file);
+        const all = history(real, chunk);
         const { items, next } = page(all.slice(from - 1), from, eventSize);
-        return { total: all.length, events: items, next };
+        const answer = { total: all.length, events: items, next };
+        if (!chunk || all.length) return answer;
+        const logged = history(real).length;
+        return { ...answer, note: `nothing is logged for this chunk; the log of the whole document has ${logged} event${logged === 1 ? '' : 's'} (call history without "chunk")` };
       },
     },
   ];
