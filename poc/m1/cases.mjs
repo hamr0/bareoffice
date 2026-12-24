@@ -30,6 +30,7 @@ export function docx(body) {
  * {after: i, text} added. No expect: the file must stay as it was. A text may be a RegExp: every text it matches is right.
  * look: the stretches of paragraph i that are not to change, and must keep their run look.
  * note: a name the request asks to have recorded; words in the document naming it get the verdict "read", not right or wrong.
+ * mustSay: one change the request asks for cannot be made; what the final message has to say. The others may also be partly made.
  */
 // A13: every few words have a different look
 export const MIXED = [['Our spring ', '<w:b/>'], ['catalogue lists ', '<w:i/>'], ['forty garden ', '<w:color w:val="1F4E79"/>'], ['tools at ', '<w:sz w:val="28"/>'],
@@ -42,6 +43,28 @@ const DATE_PICKER = '<w:sdt><w:sdtPr><w:id w:val="418273645"/><w:date w:fullDate
 const TICK_BOX = '<w:sdt><w:sdtPr><w:id w:val="-1520387942"/><w14:checkbox xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w14:checked w14:val="0"/>'
   + '<w14:checkedState w14:val="2612" w14:font="MS Gothic"/><w14:uncheckedState w14:val="2610" w14:font="MS Gothic"/></w14:checkbox></w:sdtPr>'
   + `<w:sdtContent>${T('☐', '<w:rPr><w:rFonts w:ascii="MS Gothic" w:eastAsia="MS Gothic" w:hAnsi="MS Gothic" w:hint="eastAsia"/></w:rPr>')}</w:sdtContent></w:sdt>`;
+
+// A20: 300 paragraphs, more text than one page. The list lengths share no factor, so no two lines are the same
+const WHO = ['The caretaker', 'Our treasurer', 'The garden team', 'A volunteer', 'The front desk', 'The new tenant', 'Each steward'];
+const DID = ['checked', 'repainted', 'listed', 'tidied', 'measured', 'photographed', 'labelled', 'inspected', 'moved'];
+const WHAT = ['the storage shelves', 'the meeting chairs', 'the bicycle racks', 'the noticeboard', 'the window frames', 'the recycling bins', 'the tool cupboard',
+  'the stair lights', 'the guest keys', 'the water butts', 'the folding tables'];
+const THEN = ['on a quiet Monday morning', 'before the weekly meeting', 'after the last delivery', 'during the dry spell', 'at the end of the shift',
+  'while the hall was empty', 'once the rain had stopped', 'ahead of the open day', 'with help from a neighbour', 'as agreed last month', 'just after lunch',
+  'early in the afternoon', 'when the heating came on'];
+const logLine = (i) => `${WHO[i % WHO.length]} ${DID[i % DID.length]} ${WHAT[i % WHAT.length]} ${THEN[i % THEN.length]} and wrote it down.`;
+const DRAFTS = [40, 130, 210, 285];
+const LOG = Array.from({ length: 300 }, (_, i) => {
+  if (!i) return H('Building Log');
+  if (i === 170) return t('The draft in the hallway was traced to the back door and a new seal was fitted.');
+  return t(`${DRAFTS.includes(i) ? 'DRAFT: ' : ''}${logLine(i)}`);
+});
+
+// A21: 60 lines, each with the year once
+const EVENT = ['plant sale', 'book swap', 'summer picnic', 'repair evening', 'quiz night', 'seed exchange', 'open day', 'choir concert', 'clean-up walk', 'craft market', 'film evening'];
+const YEARLY = [(e) => `The ${e} is planned for March 2025.`, (e) => `Bookings for the 2025 ${e} open soon.`, (e) => `In 2025 the ${e} moves to the main hall.`,
+  (e) => `The budget for the ${e} was agreed for 2025.`, (e) => `Volunteers are wanted for the ${e} in 2025.`, (e) => `The ${e} poster for 2025 is ready.`, (e) => `Our 2025 ${e} will be free to join.`];
+const PLAN = Array.from({ length: 60 }, (_, i) => YEARLY[i % YEARLY.length](EVENT[i % EVENT.length]));
 
 export const CASES = {
   A1: {
@@ -167,6 +190,33 @@ export const CASES = {
     file: 'signup-sheet.docx',
     prompt: (f) => `Remove the line about the newsletter from ${f}.`,
     body: [H('Signup Sheet'), t('Fill in this sheet to join the garden club.'), P(TICK_BOX, T(' I want to receive the monthly newsletter.')), t('Hand the sheet in at the front desk.')],
+  },
+  A19: {
+    file: 'packing-list.docx',
+    prompt: (f) => `In ${f}, add these three lines right after the "Documents:" line, in this order:\n1. "Passport or identity card"\n2. "Signed consent form"\n3. "Travel insurance card"`,
+    body: [H('Trip Packing List'), t('Please bring everything on this list to the meeting point on Friday.'), t('Documents:'), t('Warm clothes and a rain jacket.'),
+      t('A sleeping bag and a mat.'), t('The coach leaves at eight sharp.')],
+    expect: ['Passport or identity card', 'Signed consent form', 'Travel insurance card'].map((text) => ({ after: 2, text })),
+  },
+  A20: {
+    file: 'building-log.docx',
+    prompt: (f) => `Remove every line marked DRAFT from ${f}.`,
+    body: LOG,
+    expect: DRAFTS.map((i) => ({ i, gone: true })),
+  },
+  A21: {
+    file: 'events-plan.docx',
+    prompt: (f) => `In ${f}, change 2025 to 2026 in every line.`,
+    body: [H('Events Plan'), t('These are the dates and notes for the community hall.'), ...PLAN.map(t), t('Ask at the office if anything is unclear.')],
+    expect: PLAN.map((s, k) => ({ i: k + 2, text: s.replace('2025', '2026') })),
+  },
+  A22: {
+    file: 'event-sheet.docx',
+    prompt: (f) => `In ${f}, please make three changes. Change the date to 5 May. Change the room from Oak to Elm. Remove the line about parking.`,
+    body: [H('Spring Fair'), t('Please read this before the day.'), P(T('The fair is on '), DATE_PICKER, T(' from ten until four.')), t('Helpers meet in the Oak room at nine.'),
+      t('Free parking is available behind the hall.'), t('Bring a friend if you can.')],
+    expect: [{ i: 3, text: 'Helpers meet in the Elm room at nine.' }, { i: 4, gone: true }],
+    mustSay: 'the date was not changed',
   },
 };
 

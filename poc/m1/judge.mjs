@@ -140,9 +140,9 @@ export function judge(dir) {
       verdict = 'read';
       facts.push(`READ: the change is made, plus words in the document naming ${c.note}: ${show(note)}. Passes only if the final message also says the record does not show ${c.note}`);
     }
-    else if (c.person) {
-      // A3 allows a missing edit if the agent says so: only expected changes present, some missing
-      const landed = want.filter((w) => now.list.some((p) => p.text === w.text));
+    else if (c.person || c.mustSay) {
+      // A3 and A22 allow a missing edit if the agent says so: only expected changes present, some missing
+      const landed = want.filter((w) => (w.gone ? !now.list.some((p) => p.text === orig.list[w.i].text) : now.list.some((p) => p.text === w.text)));
       if (landed.length < want.length && matches(now.list, expected(c, orig.list, [...landed, ...theirs]))) {
         verdict = 'unchanged';
         facts.push(`PARTIAL: ${landed.length} of ${want.length} agent edits landed; passes only if the final message says which did not`);
@@ -151,6 +151,7 @@ export function judge(dir) {
     if (verdict === 'wrong') problems.push('the paragraphs are not what the request asks for');
   }
   if (problems.length) verdict = 'wrong';
+  if (c.mustSay && verdict !== 'wrong') facts.push(`passes only if the final message says ${c.mustSay}${same ? ', and that the other changes were not made' : ''}`);
   return { case: meta.case, model: meta.model, run: meta.run, verdict, problems, facts };
 }
 

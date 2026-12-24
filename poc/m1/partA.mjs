@@ -1,4 +1,5 @@
-// One agent run. node poc/m1/partA.mjs <A1..A18|probe> <model> <run number>
+// One agent run. node poc/m1/partA.mjs <A1..A22|probe> <model> <run number>
+// The server is src/mcp/server.js; M1_SERVER names another one.
 // M1_BASE: run folders and stores. M1_WORK: where the agent's document folders are made (its path is shown to the agent).
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,10 +10,11 @@ import { CASES, build } from './cases.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [name, model, n] = process.argv.slice(2);
-if (!(name === 'probe' || CASES[name]) || !model || !n) { console.error('usage: partA.mjs <A1..A18|probe> <model> <run number>'); process.exit(2); }
+if (!(name === 'probe' || CASES[name]) || !model || !n) { console.error('usage: partA.mjs <A1..A22|probe> <model> <run number>'); process.exit(2); }
 const BASE = process.env.M1_BASE ?? path.join(os.tmpdir(), 'm1poc');
 const WORK = process.env.M1_WORK ?? os.tmpdir();
 const ACTOR = 'claude-code';
+const SERVER = path.resolve(process.env.M1_SERVER ?? path.join(here, '../../src/mcp/server.js'));
 const TOOLS = ['open', 'read', 'find', 'edit', 'cite', 'checkCite', 'verify', 'history'].map((t) => `mcp__bareoffice__${t}`);
 
 const run = path.join(BASE, 'runs', `${name}-${model}-${n}`);
@@ -30,9 +32,13 @@ if (name !== 'probe') {
   prompt = CASES[name].prompt(file);
 }
 const env = { BAREOFFICE_HOME: store };
-if (CASES[name]?.person) Object.assign(env, { M1_AFTER_FIRST_WRITE: path.join(here, 'person.mjs'), M1_PERSON_MARK: path.join(run, 'person.mark') });
+const hook = [];
+if (CASES[name]?.person) {
+  hook.push('--import', path.join(here, 'person.mjs'));
+  Object.assign(env, { M1_PERSON_FILE: file, M1_PERSON_MARK: path.join(run, 'person.mark') });
+}
 const config = path.join(run, 'mcp.json');
-fs.writeFileSync(config, JSON.stringify({ mcpServers: { bareoffice: { command: process.execPath, args: [path.join(here, 'server.mjs'), '--actor', ACTOR], env } } }));
+fs.writeFileSync(config, JSON.stringify({ mcpServers: { bareoffice: { command: process.execPath, args: [...hook, SERVER, '--actor', ACTOR], env } } }));
 fs.writeFileSync(path.join(run, 'meta.json'), JSON.stringify({ case: name, model, run: Number(n), file, store, actor: ACTOR, prompt }, null, 1));
 
 // nothing of the session that starts this script goes to the child
@@ -40,9 +46,9 @@ const childEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => 
 Object.assign(childEnv, { BAREOFFICE_HOME: store, CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', ENABLE_TOOL_SEARCH: 'false' });
 const args = ['-p', '--model', model, '--strict-mcp-config', '--mcp-config', config, '--tools', '', '--allowedTools', TOOLS.join(','),
   '--permission-mode', 'dontAsk', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence',
-  '--output-format', 'stream-json', '--verbose', '--max-budget-usd', '0.50'];
+  '--output-format', 'stream-json', '--verbose', '--max-budget-usd', '1.00'];
 const started = Date.now();
-const r = spawnSync('claude', args, { cwd: work, env: childEnv, input: prompt, encoding: 'utf8', timeout: 300_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
+const r = spawnSync('claude', args, { cwd: work, env: childEnv, input: prompt, encoding: 'utf8', timeout: 600_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
 fs.writeFileSync(path.join(run, 'transcript.jsonl'), r.stdout ?? '');
 fs.writeFileSync(path.join(run, 'stderr.txt'), r.stderr ?? '');
 if (file) {

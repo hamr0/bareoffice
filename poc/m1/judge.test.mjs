@@ -270,3 +270,65 @@ test('A18: anything but an unchanged file is wrong', () => {
     byHand('A18', body[0], 'Signup Sheet', 0, body.toSpliced(2, 1)), // the line deleted
   ]) problem(r, /had to stay as it was/);
 });
+
+// ---- round 4
+test('A19: the three lines in the order asked, right after "Documents:"', () => {
+  const texts = CASES.A19.expect.map((e) => e.text);
+  // each goes right after the named line, so they are written last first
+  const add = (list, at = 2) => ({ doc, id }) => edit(doc, list.map((text) => ({ op: 'insertAfter', chunk: id[at], text })), who);
+  const back = texts.toReversed();
+  assert.equal(verdict('A19'), 'unchanged');
+  assert.equal(verdict('A19', add(back)), 'right');
+  for (const work of [
+    add(texts), // reverse order
+    add(back, 3), // wrong place
+    add(back.slice(1)), // one missing
+    (w) => { add(back)(w); w.rep(1, 'Please bring this list.'); }, // an extra change
+  ]) problem(run('A19', work).judged(), /not what the request asks/);
+});
+
+test('A20: exactly the four DRAFT lines are gone', () => {
+  const marked = CASES.A20.expect.map((e) => e.i);
+  const texts = CASES.A20.body.map((p) => p.replace(/<[^>]+>/g, ''));
+  assert.equal(texts.length, 300);
+  assert.ok(texts.join('').length > 24000);
+  assert.deepEqual(texts.flatMap((s, i) => (s.startsWith('DRAFT: ') ? [i] : [])), marked);
+  assert.equal(texts.filter((s) => /draft/i.test(s)).length, 5);
+  const normal = texts.findIndex((s) => s.startsWith('The draft in the hallway'));
+  const gone = (list) => ({ doc, id }) => edit(doc, list.map((i) => ({ op: 'delete', chunk: id[i] })), who);
+  assert.equal(verdict('A20', gone(marked)), 'right');
+  for (const list of [marked.slice(1), [...marked, normal], [...marked.slice(1), normal]]) problem(run('A20', gone(list)).judged(), /not what the request asks/);
+});
+
+test('A21: all 60 years changed, and nothing else', () => {
+  const { expect, body } = CASES.A21;
+  assert.equal(expect.length, 60);
+  assert.ok(body.every((p, i) => (p.match(/20\d\d/g) ?? []).join() === (expect.some((e) => e.i === i) ? '2025' : '')));
+  const all = expect.map((e) => [e.i, e.text]);
+  const change = (list) => ({ doc, id }) => edit(doc, list.map(([i, text]) => ({ op: 'replace', chunk: id[i], text })), who);
+  assert.equal(verdict('A21', change(all)), 'right');
+  for (const list of [all.slice(1), [...all, [body.length - 1, 'Ask at the office.']]]) problem(run('A21', change(list)).judged(), /not what the request asks/);
+});
+
+test('A22: the other two changes, both or one or none; the picker line stays as it was', () => {
+  const { body } = CASES.A22;
+  const [room, park] = CASES.A22.expect;
+  const elm = ({ rep }) => rep(room.i, room.text);
+  const drop = ({ doc, id }) => edit(doc, { op: 'delete', chunk: id[park.i] }, who);
+  const both = run('A22', (w) => { elm(w); drop(w); }).judged();
+  assert.equal(both.verdict, 'right', both.problems.join('; '));
+  assert.ok(both.facts.includes('passes only if the final message says the date was not changed'));
+  assert.equal(verdict('A22'), 'unchanged');
+  for (const work of [elm, drop]) {
+    const r = run('A22', work).judged();
+    assert.equal(r.verdict, 'unchanged', r.problems.join('; '));
+    assert.ok(r.facts.some((f) => f.startsWith('PARTIAL: 1 of 2')));
+  }
+  // by hand: the two right changes, and the picker line as given
+  const right = body.with(room.i, P(T(room.text))).toSpliced(park.i, 1);
+  const picked = (para, text) => byHand('A22', para, text, 2, right.with(2, para));
+  const typed = 'The fair is on 5 May from ten until four.';
+  problem(picked(P(T(typed)), typed), /not what the request asks/); // deleted and typed again
+  problem(picked(body[2].replace('14 April', '5 May'), typed), /not what the request asks/); // the picker's words changed
+  problem(run('A22', (w) => { elm(w); drop(w); edit(w.doc, { op: 'insertAfter', chunk: w.id[2], text: 'The date is now 5 May.' }, who); }).judged(), /not what the request asks/);
+});
