@@ -14,6 +14,7 @@ const CLI = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const SERVER = fileURLToPath(new URL('../src/mcp/server.js', import.meta.url));
 const INDEX = new URL('../src/index.js', import.meta.url).href;
 const ESC = '\u001b';
+const { version: VERSION } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 /** Anything that could drive a terminal or fake a line; the newline between our own lines is the one allowed. */
 const RAW = /(?!\n)[\p{Cc}\p{Cf}\u2028\u2029]/u;
 
@@ -189,7 +190,7 @@ edit(doc, { op: 'insertBefore', chunk: id[1], text: 'Put before.' }, me); cite(d
       assert.ok(r.out.endsWith(counts), r.out);
       out = r.out;
     }
-    assert.ok(out.startsWith(`0  2026-12-23T23:59:58.000Z  ann  open
+    assert.ok(out.startsWith(`0  2026-12-23T23:59:58.000Z  ann  open  bareoffice ${VERSION}
 1  2026-12-23T23:59:58.000Z  ann  replace
      p:1 before: Alpha line one.
      p:1 after:  Alpha changed.
@@ -200,6 +201,18 @@ edit(doc, { op: 'insertBefore', chunk: id[1], text: 'Put before.' }, me); cite(d
 `), out);
     assert.match(out, /\d {2}2026-12-24T00:00:01\.000Z {2}unknown {2}outside\n( {5}p:\d+ (before|after): .*\n){2,}/);
     assert.match(out, /bob {2}delete\n {5}p:3 before: And a third\.\n/);
+  });
+
+  test('history: a move shows both places and counts as an edit; an open line with no version prints none', async () => {
+    const b = logged();
+    at(b, () => { const d = bo.open(b.file, { actor: 'a' }); bo.edit(d, { op: 'moveAfter', chunk: d.ids[0].id, anchor: d.ids[1].id }, { actor: 'a' }); });
+    const r = await cli(['history', b.file], { b });
+    assert.deepEqual([r.code, r.err], [0, '']);
+    assert.match(r.out, / a {2}moveAfter\n {5}p:1 before: Alpha changed\.\n {5}p:2 after: {2}Alpha changed\.\n/);
+    assert.match(r.out, /a: 2 edits, 2 opens\n$/);
+    assert.equal(r.out.match(new RegExp(` a {2}open {2}bareoffice ${VERSION.replaceAll('.', '\\.')}\n`, 'g')).length, 2);
+    at(b, () => tamper(logPath(b.file), 0, (o) => { delete o.signed.version; }));
+    assert.match((await cli(['history', b.file], { b })).out, /^0 {2}\S+ {2}a {2}open\n/);
   });
 
   test('history does not hide a problem verify finds: it lists the log, warns on stderr and exits 0; with no log it is 2', async () => {
@@ -221,7 +234,7 @@ edit(doc, { op: 'insertBefore', chunk: id[1], text: 'Put before.' }, me); cite(d
   });
 
   test('history of a log it cannot read: exit 2, what verify finds, no stack; a bug stays a bug', async () => {
-    const cases = { '{}': /\n {2}line 2: malformed /, 'not json': /\n {2}line 2: not valid JSON\n/ };
+    const cases = { '{}': /\n {2}line 2: malformed /, 'null': /\n {2}line 2: malformed /, '{"signed":{"changes":[null]},"sig":"x"}': /\n {2}line 2: malformed /, 'not json': /\n {2}line 2: not valid JSON\n/ };
     for (const [line, found] of Object.entries(cases)) {
       const b = logged();
       at(b, () => { const list = lines(logPath(b.file)); list[1] = line; put(logPath(b.file), list); });

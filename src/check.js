@@ -21,6 +21,17 @@ export function readDocFile(real) {
 }
 
 /**
+ * Is a parsed line `n` too misshapen to read without a throw, as a hand-damaged one can be? For verify and history alike.
+ * @param {any} o
+ * @param {number} n counted from 0; line 0 carries the chunk list
+ */
+export function badShape(o, n) {
+  const s = o?.signed;
+  return !s || typeof s !== 'object' || typeof o.sig !== 'string' || !Array.isArray(s.changes) || !s.changes.every((c) => c && typeof c === 'object')
+    || !!(s.seq && typeof s.seq === 'object') || (n === 0 && Array.isArray(s.ids) && !s.ids.every((x) => typeof x?.h === 'string'));
+}
+
+/**
  * Replay the ledger and check it against the document. Never throws on a damaged ledger or document, it reports.
  * `madeFor` is the path on the first line; with `samePath` it must be `real`, without it an exported copy may be anywhere.
  * @param {{real: string, ledger: string, pub: import('node:crypto').KeyObject|null, samePath: boolean}} what `real` is the guarded path of the document
@@ -46,12 +57,11 @@ export function checkLedger({ real, ledger, pub, samePath }) {
     const at = `line ${n + 1}`;
     /** @type {LogLine} */ let o;
     try { o = JSON.parse(raw); } catch { problems.push(`${at}: not valid JSON`); prev = null; ids = null; return; }
-    const s = o?.signed;
     // everything read below without a try must have a shape that cannot throw on a hand-damaged line
-    if (!s || typeof s !== 'object' || typeof o.sig !== 'string' || !Array.isArray(s.changes) || !s.changes.every((c) => c && typeof c === 'object')
-      || (s.seq && typeof s.seq === 'object') || (n === 0 && Array.isArray(s.ids) && !s.ids.every((x) => typeof x?.h === 'string'))) {
+    if (badShape(o, n)) {
       problems.push(`${at}: malformed (bad or missing signed part, signature, seq, changes or ids)`); prev = null; ids = null; return;
     }
+    const s = o.signed;
     if (s.seq !== n) problems.push(`${at}: seq is ${s.seq}, expected ${n} (line missing or reordered)`);
     if (s.prev !== (prev ? lineHash(prev) : null)) problems.push(`${at}: prev hash does not match the line before (chain broken)`);
     if (prev && s.root_before !== prev.signed.root_after) problems.push(`${at}: root_before is not the previous root_after`);

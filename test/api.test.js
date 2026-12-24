@@ -3,9 +3,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as bo from '../src/index.js';
 import { paragraphs, replaceText } from '../src/docx.js';
-import { A, sha, sandbox, fixture, refused, snap, docXml, logPath, rawLines, filesUnder, miniDocx, bodyXml, texts } from './helpers.js';
+import { A, sha, sandbox, fixture, refused, snap, docXml, logPath, rawLines, filesUnder, miniDocx, bodyXml, texts, tmp, T } from './helpers.js';
 
 test('actor: required, a non-empty string, and never "unknown" (that name is reserved for outside lines)', () => {
   const { file } = sandbox(fixture('fixture'));
@@ -578,4 +580,226 @@ test('a list: a chunk deleted earlier in it cannot be edited; an empty list is r
   const id = doc.ids[3].id;
   refused(file, () => bo.edit(doc, [{ op: 'delete', chunk: id }, { op: 'replace', chunk: id, text: 'x' }], A), new RegExp(`edit 2 of 2: no such chunk: ${id}`));
   refused(file, () => bo.edit(doc, [], A), /the list is empty/);
+});
+
+// ---------------------------------------------------------------- move (D42)
+const P = (inner) => `<w:p>${inner}</w:p>`;
+/** A paragraph told apart from every other by its indent, whatever its words. */
+const ind = (text, k) => `<w:p><w:pPr><w:ind w:left="${k}"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+const five = () => miniDocx(['one', 'two', 'three', 'four', 'five'].map(ind).join(''));
+const paraXml = (file) => paragraphs(docXml(file)).map((p) => docXml(file).slice(p.start, p.end));
+const mv = (op, chunk, anchor) => ({ op, chunk, anchor });
+
+test('move: up, down, to the first and the last place, and a neighbour swap, by both ops; ID, look and history go along', () => {
+  // [op, which, next to which, the order afterwards]
+  const cases = [
+    ['moveBefore', 3, 1, [0, 3, 1, 2, 4]], ['moveAfter', 3, 0, [0, 3, 1, 2, 4]], // up
+    ['moveBefore', 1, 4, [0, 2, 3, 1, 4]], ['moveAfter', 1, 3, [0, 2, 3, 1, 4]], // down
+    ['moveBefore', 2, 0, [2, 0, 1, 3, 4]], ['moveBefore', 4, 0, [4, 0, 1, 2, 3]], // first
+    ['moveAfter', 2, 4, [0, 1, 3, 4, 2]], ['moveAfter', 0, 4, [1, 2, 3, 4, 0]], // last
+    ['moveAfter', 1, 2, [0, 2, 1, 3, 4]], ['moveBefore', 2, 1, [0, 2, 1, 3, 4]], // swap
+  ];
+  for (const [op, k, a, order] of cases) {
+    const label = `${op} ${k} ${a}`;
+    const { file } = sandbox(five());
+    const doc = bo.open(file, A);
+    const ids = doc.ids.map((x) => x.id);
+    const raw = paraXml(file);
+    bo.edit(doc, { op: 'replace', chunk: ids[k], text: 'moving' }, A);
+    raw[k] = paraXml(file)[k];
+    bo.edit(doc, mv(op, ids[k], ids[a]), A);
+    assert.equal(docXml(file), bodyXml(order.map((i) => raw[i]).join('')), label); // byte for byte, everything else in place
+    assert.deepEqual(doc.ids.map((x) => x.id), order.map((i) => ids[i]), label);
+    bo.edit(doc, { op: 'replace', chunk: ids[k], text: 'moved' }, A);
+    const [from, to] = [`p:${k + 1}`, `p:${order.indexOf(k) + 1}`];
+    const h = bo.history(file, ids[k]);
+    assert.deepEqual(h.map((e) => [e.op, e.anchor, e.changes.map((c) => [c.addr, c.before_text, c.after_text])]), [
+      ['replace', undefined, [[from, ['one', 'two', 'three', 'four', 'five'][k], 'moving']]],
+      [op, ids[a], [[from, 'moving', null], [to, null, 'moving']]],
+      ['replace', undefined, [[to, 'moving', 'moved']]],
+    ], label);
+    const line = rawLines(file)[2].signed;
+    const hash = `sha256:${sha('moving')}`;
+    assert.deepEqual([line.op, line.anchor, line.changes], [op, ids[a], [{ chunk: ids[k], addr: from, before: hash, after: null }, { chunk: ids[k], addr: to, before: null, after: hash }]], label);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] }, label);
+    assert.deepEqual(bo.open(file, A).ids, doc.ids, label);
+    assert.ok(bo.history(file).every((e) => e.op !== 'outside'), label);
+  }
+});
+
+test('move: everything on the short list goes over byte for byte, list numbering included', () => {
+  const rich = '<w:p w14:paraId="1A2B" w:rsidR="00AB"><w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="1"/><w:numId w:val="3"/></w:numPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs><w:rPr><w:b/><w14:ligatures w14:val="all"/></w:rPr></w:pPr>'
+    + '<w:bookmarkStart w:id="4" w:name="here"/><w:proofErr w:type="spellStart"/><w:r><w:rPr><w:color w:val="FF0000"/></w:rPr><w:lastRenderedPageBreak/><w:t xml:space="preserve">Fish &#38; chips </w:t><w:tab/><w:t>a</w:t><w:br/><w:br w:type="page"/><w:cr/><w:noBreakHyphen/><w:t/></w:r><w:proofErr w:type="spellEnd"/>'
+    + '<w:hyperlink r:id="rId5"><w:r><w:t>link</w:t></w:r></w:hyperlink><w:bookmarkEnd w:id="4"/><!-- kept --><w:r/></w:p>';
+  const plain = P(T('plain'));
+  const { file } = sandbox(miniDocx(`${rich}${plain}<w:p/><w:sectPr/>`));
+  const doc = bo.open(file, A);
+  const ids = doc.ids.map((x) => x.id);
+  bo.edit(doc, mv('moveAfter', ids[0], ids[2]), A); // after the last paragraph, before the body's own section
+  assert.equal(docXml(file), bodyXml(`${plain}<w:p/>${rich}<w:sectPr/>`));
+  bo.edit(doc, mv('moveBefore', ids[2], ids[1]), A); // an empty, self-closed paragraph moves too
+  assert.equal(docXml(file), bodyXml(`<w:p/>${plain}${rich}<w:sectPr/>`));
+  assert.deepEqual(doc.ids.map((x) => x.id), [ids[2], ids[1], ids[0]]);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('move: identical paragraphs keep their own IDs, told apart by the XML that moved', () => {
+  const { file } = sandbox(miniDocx([ind('same', 1), ind('a', 2), ind('same', 3), ind('b', 4), ind('same', 5)].join('')));
+  const doc = bo.open(file, A);
+  const ids = doc.ids.map((x) => x.id);
+  const raw = paraXml(file);
+  const check = (order) => {
+    assert.deepEqual(doc.ids.map((x) => x.id), order.map((i) => ids[i]));
+    assert.deepEqual(paraXml(file), order.map((i) => raw[i]));
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  };
+  bo.edit(doc, mv('moveAfter', ids[0], ids[3]), A); check([1, 2, 3, 0, 4]);
+  bo.edit(doc, mv('moveBefore', ids[4], ids[2]), A); check([1, 4, 2, 3, 0]);
+});
+
+test('move: twins with the very same XML swapped change nothing in the file, so it is refused; apart, they move', () => {
+  const { file } = sandbox(miniDocx(`${P(T('same'))}${P(T('same'))}${P(T('x'))}${P(T('same'))}`));
+  const doc = bo.open(file, A);
+  const ids = doc.ids.map((x) => x.id);
+  refused(file, () => bo.edit(doc, mv('moveAfter', ids[0], ids[1]), A), /^Error: edit changes nothing$/);
+  refused(file, () => bo.edit(doc, mv('moveBefore', ids[1], ids[0]), A), /^Error: edit changes nothing$/);
+  bo.edit(doc, mv('moveBefore', ids[3], ids[0]), A);
+  assert.deepEqual(doc.ids.map((x) => x.id), [ids[3], ids[0], ids[1], ids[2]]);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('move: onto itself or to where it already is is refused, whatever stands between the two paragraphs', () => {
+  const { file } = sandbox(miniDocx(`${P(T('one'))}\n <w:bookmarkEnd w:id="0"/> ${P(T('two'))}`));
+  const doc = bo.open(file, A);
+  const [one, two] = doc.ids.map((x) => x.id);
+  const held = structuredClone(doc);
+  for (const [op, chunk, anchor] of [['moveAfter', one, one], ['moveBefore', one, one], ['moveAfter', two, one], ['moveBefore', one, two]]) {
+    refused(file, () => bo.edit(doc, mv(op, chunk, anchor), A), /^Error: edit changes nothing$/);
+  }
+  assert.deepEqual(doc, held);
+});
+
+test('move: "anchor" and "text" where they do not belong, and unknown chunks, are refused', () => {
+  const { file } = sandbox(five());
+  const doc = bo.open(file, A);
+  const [a, b] = doc.ids.map((x) => x.id);
+  for (const [op, why] of [
+    [mv('moveAfter', 'p00000000', a), /^Error: no such chunk: p00000000$/],
+    [mv('moveAfter', a, 'p00000000'), /^Error: no such chunk: p00000000$/],
+    [{ op: 'moveBefore', chunk: a }, /^Error: moveBefore needs "anchor", the chunk ID to put the paragraph next to$/],
+    [{ ...mv('moveAfter', a, b), text: 'one' }, /^Error: moveAfter takes no "text": the paragraph moves as it is$/],
+    [{ op: 'replace', chunk: a, text: 'x', anchor: b }, /^Error: "anchor" is only for moveAfter and moveBefore, not replace$/],
+    [{ op: 'insertAfter', chunk: a, text: 'x', anchor: b }, /not insertAfter$/],
+    [{ op: 'delete', chunk: a, anchor: b }, /not delete$/],
+  ]) refused(file, () => bo.edit(doc, /** @type {any} */ (op), A), why);
+});
+
+test('move: in a list with the other ops, the same file as one by one; one bad op refuses the whole list', () => {
+  const run = (apply) => {
+    const { file } = sandbox(five());
+    const doc = bo.open(file, A);
+    const [a, b, c, d, e] = doc.ids.map((x) => x.id);
+    apply(doc, [mv('moveAfter', a, c), { op: 'replace', chunk: a, text: 'ONE' }, { op: 'insertBefore', chunk: a, text: 'new' }, mv('moveBefore', e, b),
+      { op: 'delete', chunk: c }, mv('moveAfter', a, d), mv('moveAfter', b, d)]);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+    return { xml: docXml(file), at: doc.ids.map((x) => [a, b, c, d, e].indexOf(x.id)), ops: bo.history(file).map((h) => h.op) };
+  };
+  const listed = run((doc, ops) => bo.edit(doc, ops, A));
+  assert.deepEqual(listed, run((doc, ops) => { for (const op of ops) bo.edit(doc, op, A); }));
+  assert.deepEqual(listed.at, [4, -1, 3, 1, 0]);
+  const { file } = sandbox(five());
+  const doc = bo.open(file, A);
+  const [a, b] = doc.ids.map((x) => x.id);
+  const held = structuredClone(doc);
+  refused(file, () => bo.edit(doc, [mv('moveAfter', a, b), { op: 'delete', chunk: a }, mv('moveAfter', b, a)], A), new RegExp(`^Error: edit 3 of 3: no such chunk: ${a}$`));
+  refused(file, () => bo.edit(doc, [{ op: 'replace', chunk: a, text: 'x' }, mv('moveAfter', b, a)], A), /^Error: edit 2 of 2: edit changes nothing$/);
+  assert.deepEqual(doc, held);
+});
+
+test('move: many random moves; the order is that of a plain array every time, and the log verifies', () => {
+  let seed = 7;
+  const rnd = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  const words = ['same', 'same', 'other', ''];
+  const { file } = sandbox(miniDocx(`${Array.from({ length: 12 }, (_, k) => ind(words[k % 4], k)).join('')}<w:sectPr/>`));
+  const doc = bo.open(file, A);
+  let model = doc.ids.map((x, k) => ({ id: x.id, raw: paraXml(file)[k] }));
+  let done = 0;
+  while (done < 150) {
+    const [i, a, side] = [rnd(12), rnd(12), rnd(2)];
+    const next = model.filter((_, k) => k !== i);
+    const spot = i === a ? i : next.indexOf(model[a]) + (side ? 1 : 0);
+    const op = mv(side ? 'moveAfter' : 'moveBefore', model[i].id, model[a].id);
+    if (spot === i) { assert.throws(() => bo.edit(doc, op, A), /edit changes nothing/); continue; }
+    next.splice(spot, 0, model[i]);
+    bo.edit(doc, op, A);
+    model = next;
+    done += 1;
+    assert.deepEqual(doc.ids.map((x) => x.id), model.map((m) => m.id), `move ${done}`);
+    assert.equal(docXml(file), bodyXml(`${model.map((m) => m.raw).join('')}<w:sectPr/>`), `move ${done}`);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] }, `move ${done}`);
+  }
+  assert.deepEqual(bo.open(file, A).ids, doc.ids);
+});
+
+// ---------------------------------------------------------------- version (D43), malformed lines
+const { version: VERSION } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+
+test('D43: every open line, and no other, is signed with the version; history gives it back', () => {
+  const { file } = sandbox(five());
+  const doc = bo.open(file, A);
+  bo.edit(doc, { op: 'replace', chunk: doc.ids[0].id, text: 'x' }, A);
+  bo.cite(doc, doc.ids[0].id, 'x', A);
+  bo.open(file, A);
+  const want = [VERSION, undefined, undefined, VERSION];
+  assert.deepEqual(rawLines(file).map((l) => l.signed.version), want);
+  assert.deepEqual(bo.history(file).map((e) => e.version), want);
+  assert.deepEqual(bo.history(file).map((e) => 'version' in e), want.map((v) => v !== undefined));
+  const lines = rawLines(file);
+  lines[3].signed.version = '9.9.9';
+  write(file, lines);
+  assert.deepEqual(bo.verify(file).problems, ['line 4: bad signature']);
+});
+
+test('history and open: a line that is JSON but not a ledger line is named, with no TypeError', () => {
+  const bad = [(l) => '{}', () => 'null', () => '7', (l) => ({ ...l, sig: undefined }), (l) => ({ ...l, signed: { ...l.signed, changes: {} } }),
+    (l) => ({ ...l, signed: { ...l.signed, changes: [null] } }), (l) => ({ ...l, signed: { ...l.signed, seq: {} } })];
+  for (const [n, change] of [...bad.map((c) => [1, c]), [0, (l) => ({ ...l, signed: { ...l.signed, ids: [null] } })]]) {
+    const { file } = sandbox(five());
+    const doc = bo.open(file, A);
+    bo.edit(doc, { op: 'replace', chunk: doc.ids[0].id, text: 'x' }, A);
+    const lines = fs.readFileSync(logPath(file), 'utf8').trim().split('\n');
+    const made = change(JSON.parse(lines[n]));
+    lines[n] = typeof made === 'string' ? made : JSON.stringify(made);
+    fs.writeFileSync(logPath(file), `${lines.join('\n')}\n`);
+    const why = new RegExp(`^Error: ledger line ${n + 1} is malformed: run verify$`);
+    assert.throws(() => bo.history(file), why, lines[n].slice(0, 80));
+    refused(file, () => bo.open(file, A), why);
+    assert.ok(bo.verify(file).problems.some((p) => p.startsWith(`line ${n + 1}: malformed`)));
+  }
+});
+
+// ---------------------------------------------------------------- ledgers across versions
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const git = (args) => execFileSync('git', ['-C', ROOT, ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
+// a shallow clone, as CI makes, has no tags
+const OLD = (() => { try { return git(['ls-tree', '-r', '--name-only', 'v0.1.0', 'src', 'package.json']).toString().trim().split('\n'); } catch { return null; } })();
+
+test('a ledger made by 0.1.0 verifies and takes new lines, and 0.1.0 verifies one with a move in it', { skip: !OLD && 'no v0.1.0 tag here' }, async () => {
+  const dir = tmp();
+  for (const f of OLD) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), git(['show', `v0.1.0:${f}`])); }
+  const old = await import(pathToFileURL(path.join(dir, 'src', 'index.js')).href);
+  const { file } = sandbox(five());
+  const before = old.open(file, A);
+  old.edit(before, { op: 'replace', chunk: before.ids[0].id, text: 'by 0.1.0' }, A);
+  const doc = bo.open(file, A);
+  assert.deepEqual(doc.ids, before.ids);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  bo.edit(doc, mv('moveAfter', doc.ids[0].id, doc.ids[3].id), A);
+  assert.deepEqual(bo.history(file).map((e) => [e.op, e.version]), [['open', undefined], ['replace', undefined], ['open', VERSION], ['moveAfter', undefined]]);
+  assert.deepEqual(old.verify(file), { ok: true, problems: [] });
+  const again = old.open(file, A);
+  assert.deepEqual(again.ids, doc.ids);
+  old.edit(again, { op: 'replace', chunk: again.ids[3].id, text: 'by 0.1.0 again' }, A);
+  assert.deepEqual(old.verify(file), { ok: true, problems: [] });
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });

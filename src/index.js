@@ -4,12 +4,12 @@ import fs from 'node:fs';
 import { sha, rootOf, proveChunk, checkProof } from './merkle.js';
 import { guardPath, checkActor, isBug } from './guard.js';
 import { entryData, replaceEntry } from './zip.js';
-import { DOC_XML, loadDocx, paragraphs, soundTags, replaceText, insertAfter, insertBefore, deleteParagraph } from './docx.js';
+import { DOC_XML, loadDocx, paragraphs, soundTags, replaceText, insertAfter, insertBefore, moveParagraph, deleteParagraph } from './docx.js';
 import { newId, diff, applyChanges, replay } from './chunks.js';
 import {
   writeAtomic, tempName, publicKey, signingKey, ledgerPath, readLedger, repairTornTail, appendLine, withLock, textMap, findText,
 } from './store.js';
-import { readDocFile, checkLedger } from './check.js';
+import { readDocFile, checkLedger, badShape } from './check.js';
 
 /**
  * @typedef {import('./types.js').Doc} Doc
@@ -25,9 +25,13 @@ function isMacro(/** @type {import('./zip.js').Zip} */ zip, /** @type {string} *
   return !!ct && entryData(ct).toString('utf8').includes('macroEnabled');
 }
 
-/** The ledger's lines, parsed. A line that is not JSON is reported by verify; open() cannot go on. @param {string} ledger */
+/** The ledger's lines, parsed. A line that is not JSON or not a ledger line is reported by verify; nothing here can go on. @param {string} ledger */
 function readLines(ledger) {
-  try { return /** @type {LogLine[]} */ (readLedger(ledger).lines.map((l) => JSON.parse(l))); } catch { throw new Error('ledger has a line that is not valid JSON: run verify'); }
+  /** @type {LogLine[]} */ let lines;
+  try { lines = readLedger(ledger).lines.map((l) => JSON.parse(l)); } catch { throw new Error('ledger has a line that is not valid JSON: run verify'); }
+  const bad = lines.findIndex(badShape);
+  if (bad >= 0) throw new Error(`ledger line ${bad + 1} is malformed: run verify`);
+  return lines;
 }
 
 /**
@@ -96,9 +100,12 @@ function assertFresh(/** @type {Doc} */ doc) {
   return buf;
 }
 
+/** `xml` with each [from, to, new xml] of `cuts` made; they come in rising order and none reaches into the next. */
+const splice = (/** @type {string} */ xml, /** @type {[number, number, string][]} */ cuts) => cuts.reduceRight((s, [from, to, put]) => s.slice(0, from) + put + s.slice(to), xml);
+
 /**
- * One op worked out on `state`: the next state, what its ledger line says, and the range `from`..`to` of `state.xml`
- * (the target paragraph) that holds all that changed. No side effects; throws the refusal.
+ * One op worked out on `state`: the next state, what its ledger line says, and the `cuts` of `state.xml` that make it (the
+ * target paragraph; for a move, where it was and where it goes). No side effects; throws the refusal.
  * @param {{xml: string, paras: import('./docx.js').Para[], ids: import('./types.js').Chunk[]}} state
  * @param {Op} op
  */
@@ -116,51 +123,73 @@ function applyOp({ xml, paras, ids }, op) {
     return i;
   };
   /** @type {string} */ let next;
-  /** @type {import('./types.js').Change} */ let change;
+  /** @type {[number, number, string][]|undefined} */ let cuts;
+  /** @type {import('./types.js').Change[]} */ let changes;
   /** @type {string[]} */ let texts;
-  /** @type {string|undefined} */ let anchor; // inserts only: the chunk the caller pointed at (D29)
+  /** @type {string|undefined} */ let anchor; // inserts and moves: the chunk the caller pointed at (D29)
+  /** @type {{spot: number, start: number}|undefined} */ let moved; // moves only: the new index, and where its XML then starts
   const old = (/** @type {number} */ i) => `sha256:${ids[i].h}`;
+  const move = op.op === 'moveAfter' || op.op === 'moveBefore';
+  if (!move && /** @type {any} */ (op).anchor !== undefined) throw new Error(`"anchor" is only for moveAfter and moveBefore, not ${op.op}`);
   if (op.op === 'replace') {
     const i = at(op.chunk);
     next = replaceText(xml, paras[i], op.text);
-    change = { chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: `sha256:${sha(op.text)}` };
+    changes = [{ chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: `sha256:${sha(op.text)}` }];
     texts = [paras[i].text, op.text];
   } else if (op.op === 'insertAfter' || op.op === 'insertBefore') {
     const i = at(op.chunk);
     next = (op.op === 'insertAfter' ? insertAfter : insertBefore)(xml, paras[i], op.text);
     let spot = i; // where the new paragraph lands: after `i` means after the paragraphs inside it (a text box) too
     if (op.op === 'insertAfter') do spot += 1; while (spot < paras.length && paras[spot].start < paras[i].end);
-    change = { chunk: newId(), addr: `p:${spot + 1}`, before: null, after: `sha256:${sha(op.text)}` };
+    changes = [{ chunk: newId(), addr: `p:${spot + 1}`, before: null, after: `sha256:${sha(op.text)}` }];
     texts = [op.text];
     anchor = op.chunk;
   } else if (op.op === 'delete') {
     const i = at(op.chunk);
     next = deleteParagraph(xml, paras[i]);
-    change = { chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: null };
+    changes = [{ chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: null }];
     texts = [paras[i].text];
+  } else if (op.op === 'moveAfter' || op.op === 'moveBefore') {
+    if (/** @type {any} */ (op).text !== undefined) throw new Error(`${op.op} takes no "text": the paragraph moves as it is`);
+    if (op.anchor === undefined) throw new Error(`${op.op} needs "anchor", the chunk ID to put the paragraph next to`);
+    const r = at(op.anchor);
+    const i = at(op.chunk); // last: `target` is the paragraph that moves
+    const side = op.op === 'moveAfter' ? 'after' : 'before';
+    cuts = moveParagraph(xml, paras[i], paras[r], side);
+    const put = side === 'after' ? paras[r].end : paras[r].start;
+    const spot = paras.filter((p, k) => k !== i && p.start < put).length;
+    if (spot === i) throw new Error('edit changes nothing'); // onto itself, or where it already is
+    next = splice(xml, cuts);
+    // the same chunk ID, gone from the old place and there at the new one
+    changes = [{ chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: null }, { chunk: op.chunk, addr: `p:${spot + 1}`, before: null, after: old(i) }];
+    texts = [paras[i].text];
+    anchor = op.anchor;
+    moved = { spot, start: put <= paras[i].start ? put : put - target.length };
   } else throw new Error(`unknown op: ${/** @type {any} */ (op).op}`);
   if (next === xml) throw new Error('edit changes nothing');
-  const nextIds = applyChanges(ids, [change]);
+  cuts ??= [[from, to, next.slice(from, to + next.length - xml.length)]];
+  const nextIds = applyChanges(ids, changes);
   // Text hashes cannot see broken structure, so the tags must be sound (D31). The target is checked as it was too,
   // as a delete can remove a bad tag; the whole old XML only to choose the message.
   if (!soundTags(next) || !soundTags(target)) {
     if (!soundTags(xml)) throw new Error('word/document.xml already has broken tags: edit refused');
     if (!soundTags(next)) throw new Error('edit would break the XML tags of word/document.xml: refused');
   }
-  // Safety net: the edited file must parse to exactly the chunk list we are about to log.
+  // Safety net: the edited file must parse to exactly the chunk list we are about to log. Hashes cannot tell identical
+  // paragraphs apart, so a moved ID must also sit at the very XML that was moved.
   const after = paragraphs(next);
-  if (after.length !== nextIds.length || after.some((p, k) => sha(p.text) !== nextIds[k].h)) throw new Error('edit would not apply cleanly: refused');
-  return { state: { xml: next, paras: after, ids: nextIds }, from, to, change, text: textMap(texts), anchor };
+  if (after.length !== nextIds.length || after.some((p, k) => sha(p.text) !== nextIds[k].h) || (moved && after[moved.spot].start !== moved.start)) throw new Error('edit would not apply cleanly: refused');
+  return { state: { xml: next, paras: after, ids: nextIds }, cuts, changes, text: textMap(texts), anchor };
 }
 
 /**
  * Edit chunks in place: one op, or a list of them applied in order, each seeing the result of the ones before. Every op is
  * checked in memory before anything is written, and before the write lock is taken. Then, under the lock, one op at a time, the write order is intent first: the signed ledger
  * line, then the file (atomic). The line is the intent; if the file never follows, the next open() logs the difference as `outside`.
- * Each op gets its own ledger line. In one list, two `insertAfter` on the same chunk land in reverse order, because each goes
- * right after that chunk; and an op cannot point at a paragraph inserted earlier in the same list, as its ID is not known yet.
- * @when You must change the document: replace, insertAfter, insertBefore or delete chunks, found by their IDs. Give a list to make several changes that are all checked before any is written. Only the touched paragraphs' XML changes.
- * @fails A refusal changes neither the file nor the ledger (nor the handle), for a list too: one bad op refuses them all, and the message names it (`edit 3 of 5: ...`). Refused: an empty list, a bad actor, a macro-enabled file, an unknown chunk (also one deleted earlier in the list) or op, an edit that changes nothing, a file changed since open (open it again). Every op, when the document has tracked changes not yet accepted or rejected (settle them in Word), when the chunk is in a text box that Word saved twice, or when word/document.xml has, or would get, broken tags (nesting, attributes; this is not XML validation) or holds markup with no end ('broken markup in word/document.xml'). replace compares the old and new text word by word and checks each separate change on its own: all are made or none. replace, when a change touches text that is not plain typed text (a field, a form box or other content control that is not a mere wrapper, a symbol or emoji saved twice, ruby, anything unknown; words around it can be changed), when one change would reach across something that is not text (a check box, footnote mark, picture, symbol or equation; comments and bookmarks may be crossed) or add words exactly at one with typed text on both sides (such things are not in the text `find` sees: a non-breaking hyphen is, as "-"), when it would remove a tab, line break or non-breaking hyphen already there (or move one), or when the paragraph holds a text box. replace, insertAfter and insertBefore, when the new text holds a line break (a tab may be written). insertAfter and insertBefore, when the new paragraph would land inside a field that spans paragraphs or inside such a content control. delete, when the paragraph is part of such a field or control, holds a form piece (a content control that is not a mere wrapper, other than a citation, or an old-style form field, in a text box inside it too: remove the paragraph in Word), a section break or a text box, or is the last one a table cell or text box needs. The write lock is held only while writing, so a refusal for the content of an edit does not wait for it, and a long list does not keep others out while it is worked out. Also throws 'ledger is busy' (another process held the write lock for over 2 seconds: try again), 'ledger moved on since this document was opened' (open again: another process wrote meanwhile, also while this list was being worked out; nothing was written), and when the file cannot be written after the ledger line (open again). If something fails while a list is being written (another program changed the file, a write failed), the ops before it stay written: the message says how many ('2 of 5 edits were written, the rest were not: ...') and the handle matches them.
+ * Each op gets its own ledger line. In one list, two `insertAfter` on the same chunk (or two `moveAfter` on the same anchor) land
+ * in reverse order, because each goes right after that chunk; and an op cannot point at a paragraph inserted earlier in the same list, as its ID is not known yet.
+ * @when You must change the document: replace, insertAfter, insertBefore, delete, moveAfter or moveBefore chunks, found by their IDs. Reorder with a move (`{op: 'moveAfter', chunk, anchor}`): the chunk keeps its ID, history and look. Give a list to make several changes that are all checked before any is written. Only the touched paragraphs' XML changes; a moved one goes over byte for byte.
+ * @fails A refusal changes neither the file nor the ledger (nor the handle), for a list too: one bad op refuses them all, and the message names it (`edit 3 of 5: ...`). Refused: an empty list, a bad actor, a macro-enabled file, an unknown chunk (also one deleted earlier in the list) or op, an edit that changes nothing, a file changed since open (open it again). Every op, when the document has tracked changes not yet accepted or rejected (settle them in Word), when the chunk is in a text box that Word saved twice, or when word/document.xml has, or would get, broken tags (nesting, attributes; this is not XML validation) or holds markup with no end ('broken markup in word/document.xml'). moveAfter and moveBefore, when "anchor" is missing or "text" is given (and "anchor" on any other op is refused), when the paragraph or the anchor is not directly in the body (table, text box, content control), when the paragraph holds anything but typed text and its look (no section break), tabs, line breaks, non-breaking hyphens, links, and bookmarks that begin and end in it (the message names the element found: move it in Word), when the paragraph is part of a field that spans paragraphs or would land inside one, when it keeps two tables apart or is the last paragraph after a table, and when it is already in that place. replace compares the old and new text word by word and checks each separate change on its own: all are made or none. replace, when a change touches text that is not plain typed text (a field, a form box or other content control that is not a mere wrapper, a symbol or emoji saved twice, ruby, anything unknown; words around it can be changed), when one change would reach across something that is not text (a check box, footnote mark, picture, symbol or equation; comments and bookmarks may be crossed) or add words exactly at one with typed text on both sides (such things are not in the text `find` sees: a non-breaking hyphen is, as "-"), when it would remove a tab, line break or non-breaking hyphen already there (or move one), or when the paragraph holds a text box. replace, insertAfter and insertBefore, when the new text holds a line break (a tab may be written). insertAfter and insertBefore, when the new paragraph would land inside a field that spans paragraphs or inside such a content control. delete, when the paragraph is part of such a field or control, holds a form piece (a content control that is not a mere wrapper, other than a citation, or an old-style form field, in a text box inside it too: remove the paragraph in Word), a section break or a text box, or is the last one a table cell or text box needs. The write lock is held only while writing, so a refusal for the content of an edit does not wait for it, and a long list does not keep others out while it is worked out. Also throws 'ledger is busy' (another process held the write lock for over 2 seconds: try again), 'ledger moved on since this document was opened' (open again: another process wrote meanwhile, also while this list was being worked out; nothing was written), and when the file cannot be written after the ledger line (open again). If something fails while a list is being written (another program changed the file, a write failed), the ops before it stay written: the message says how many ('2 of 5 edits were written, the rest were not: ...') and the handle matches them.
  * @param {Doc} doc
  * @param {Op|Op[]} ops
  * @param {{actor: string}} opts
@@ -189,24 +218,23 @@ export function edit(doc, ops, { actor } = /** @type {any} */ ({})) {
       if (!many || isBug(e)) throw e;
       throw new Error(`edit ${n + 1} of ${list.length}: ${/** @type {Error} */ (e).message}`);
     }
-    const { from, to, change, anchor } = made;
-    const piece = made.state.xml.slice(from, to + made.state.xml.length - state.xml.length);
+    const { cuts, changes, anchor } = made;
     state = made.state;
     const rootBefore = root;
     root = rootOf(state.ids);
     // copied: a slice of a string keeps the whole string alive
-    return { from, to, change, anchor, op: op.op, rootBefore, rootAfter: root, ...structuredClone({ piece, text: made.text }) };
+    return { changes, anchor, op: op.op, rootBefore, rootAfter: root, ...structuredClone({ cuts, text: made.text }) };
   });
   // Then write them, one at a time. The lock spans the log lines and the file replaces: never a ledger more than one line ahead of the file.
   withLock(doc.ledger, () => {
     let now = xml;
     for (const [written, step] of plan.entries()) {
       try {
-        now = now.slice(0, step.from) + step.piece + now.slice(step.to);
+        now = splice(now, step.cuts);
         const out = replaceEntry(zip, DOC_XML, Buffer.from(now, 'utf8'));
-        const ids = applyChanges(doc.ids, [step.change]);
+        const ids = applyChanges(doc.ids, step.changes);
         assertFresh(doc); // right before the line: another program's change made meanwhile is never overwritten
-        appendLine(doc.ledger, { actor, op: step.op, changes: [step.change], text: step.text, rootBefore: step.rootBefore, rootAfter: step.rootAfter, fileAfter: `sha256:${sha(out)}`, anchor: step.anchor });
+        appendLine(doc.ledger, { actor, op: step.op, changes: step.changes, text: step.text, rootBefore: step.rootBefore, rootAfter: step.rootAfter, fileAfter: `sha256:${sha(out)}`, anchor: step.anchor });
         try {
           writeAtomic(doc.path, out, fs.statSync(doc.path).mode & 0o777);
         } catch (e) {
@@ -341,12 +369,12 @@ export function verify(file) {
 }
 
 /**
- * The ledger read back, with before/after texts from its text maps (null when redacted). A `cite` event also carries `quote`: the quoted words, or null when redacted or not matching its signed `quote_hash`. An `insertAfter` or `insertBefore` event carries `anchor`: the chunk ID the caller pointed at. One chunk, or the whole document.
+ * The ledger read back, with before/after texts from its text maps (null when redacted). A `cite` event also carries `quote`: the quoted words, or null when redacted or not matching its signed `quote_hash`. An `insertAfter`, `insertBefore`, `moveAfter` or `moveBefore` event carries `anchor`: the chunk ID the caller pointed at; a move's two changes are the same chunk, at its old address and at its new one. An `open` event carries `version`, the bareoffice that wrote it (absent on older lines). One chunk, or the whole document.
  * @when You need to know who changed what and when: the whole timeline of the document, or of one chunk by its ID (the ID survives inserts and deletes).
- * @fails Throws if the path is refused, there is no ledger for the file ('no log for this file'), or a ledger line is not valid JSON (run verify). A redacted text comes back as null, not an error.
+ * @fails Throws if the path is refused, there is no ledger for the file ('no log for this file'), or a ledger line is not valid JSON or is malformed (the message says which, run verify). A redacted text comes back as null, not an error.
  * @param {string} file absolute path
  * @param {string} [chunkId]
- * @returns {{seq: number, ts: string, actor: string, op: string, quote?: string|null, anchor?: string, changes: {chunk: string, addr: string, before: string|null, after: string|null, before_text: string|null, after_text: string|null}[]}[]}
+ * @returns {{seq: number, ts: string, actor: string, op: string, version?: string, quote?: string|null, anchor?: string, changes: {chunk: string, addr: string, before: string|null, after: string|null, before_text: string|null, after_text: string|null}[]}[]}
  * @example
  * for (const e of history('/home/me/work/report.docx', chunkId)) console.log(e.seq, e.actor, e.op, e.changes[0].after_text);
  */
@@ -357,6 +385,7 @@ export function history(file, chunkId) {
   const lines = readLines(ledger);
   return lines.map((l, k) => ({ o: l.signed, k })).map(({ o, k }) => ({
     seq: o.seq, ts: o.ts, actor: o.actor, op: o.op,
+    ...(o.version ? { version: o.version } : {}),
     ...(o.quote_hash ? { quote: findText([lines[k]], o.quote_hash) } : {}),
     ...(o.anchor ? { anchor: o.anchor } : {}),
     changes: o.changes.filter((c) => !chunkId || c.chunk === chunkId).map((c) => ({

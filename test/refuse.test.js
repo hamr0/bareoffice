@@ -809,3 +809,138 @@ test('delete: a citation control, an ordinary field and a mere wrapper do not ho
   assert.equal(docXml(file), bodyXml(P(T('tail'))));
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
+
+// ---------------------------------------------------------------- 12. move takes plain paragraphs only (D42)
+const PAR = (inner) => `<w:p>${inner}</w:p>`;
+const run = (x) => `<w:r>${x}</w:r>`;
+const move = (op, chunk, anchor) => ({ op, chunk, anchor });
+/** `inner` is the body; the paragraph holding `from` is moved `op` the one holding `to`. Refused with `why`, nothing changed. */
+function noMove(inner, why, { from = 'here', to = 'there', op = 'moveAfter' } = {}) {
+  const { file } = sandbox(miniDocx(inner));
+  const doc = bo.open(file, A);
+  const held = structuredClone(doc);
+  const id = (word) => doc.ids[paragraphs(docXml(file)).findIndex((p) => p.text.includes(word))].id;
+  refused(file, () => bo.edit(doc, move(op, id(from), id(to)), A), why);
+  assert.deepEqual(doc, held, 'the handle changed');
+}
+const tail = `${PAR(T('other'))}${PAR(T('there'))}`;
+// what the paragraph holds besides its words, and the element the refusal names
+const UNMOVABLE = {
+  'a tick box': ['<w:sdt><w:sdtPr><w14:checkbox/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>', 'w:sdt'],
+  'a mere wrapper control': ['<w:sdt><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>', 'w:sdt'],
+  'a form field': [`${FC('begin', '<w:ffData><w:checkBox/></w:ffData>')}${FC('end')}`, 'w:fldChar'],
+  'a whole field': [`${FC('begin')}${run('<w:instrText>PAGE</w:instrText>')}${FC('end')}`, 'w:fldChar'],
+  'a simple field': ['<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>', 'w:fldSimple'],
+  'a picture': [run('<w:drawing><wp:inline/></w:drawing>'), 'w:drawing'],
+  'a w:pict text box': [run('<w:pict><v:shape><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:shape></w:pict>'), 'w:pict'],
+  'a saved-twice piece': [run('<mc:AlternateContent><mc:Choice><w:t>e</w:t></mc:Choice></mc:AlternateContent>'), 'mc:AlternateContent'],
+  'a footnote mark': [run('<w:footnoteReference w:id="2"/>'), 'w:footnoteReference'],
+  'an endnote mark': [run('<w:endnoteReference w:id="2"/>'), 'w:endnoteReference'],
+  'a comment range': ['<w:commentRangeStart w:id="1"/>', 'w:commentRangeStart'],
+  'a comment mark': [run('<w:commentReference w:id="1"/>'), 'w:commentReference'],
+  'an edit permission': ['<w:permStart w:id="1"/>', 'w:permStart'],
+  'a symbol': [run('<w:sym w:font="Wingdings" w:char="F0FE"/>'), 'w:sym'],
+  'a soft hyphen': [run('<w:softHyphen/>'), 'w:softHyphen'],
+  'an equation': ['<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>', 'm:oMath'],
+  'a smart tag': ['<w:smartTag><w:r><w:t>x</w:t></w:r></w:smartTag>', 'w:smartTag'],
+  'an element nobody has heard of': ['<w:whatever/>', 'w:whatever'],
+  'an unknown one inside a run': [run('<x:invented x:a="1"/>'), 'x:invented'],
+  'an unknown one inside a link': ['<w:hyperlink><w:invented></w:invented></w:hyperlink>', 'w:invented'],
+  'a bookmark that ends elsewhere': ['<w:bookmarkStart w:id="1" w:name="a"/>', 'w:bookmarkStart without its end'],
+  'a bookmark that began elsewhere': ['<w:bookmarkEnd w:id="1"/>', 'w:bookmarkEnd without its start'],
+  'two bookmark halves that are not a pair': ['<w:bookmarkStart w:id="1" w:name="a"/><w:bookmarkEnd w:id="2"/>', 'w:bookmarkEnd without its start'],
+  'a bookmark ended before it begins': ['<w:bookmarkEnd w:id="1"/><w:bookmarkStart w:id="1" w:name="a"/>', 'w:bookmarkEnd without its start'],
+};
+for (const [name, [inner, element]] of Object.entries(UNMOVABLE)) {
+  test(`move: a paragraph with ${name} is refused, by name`, () => {
+    for (const op of ['moveAfter', 'moveBefore']) noMove(`${PAR(`${T('here')}${inner}`)}${tail}`, new RegExp(`^Error: move refused: the paragraph holds ${element}: move it in Word$`), { op });
+  });
+}
+
+test('move: a section break in the paragraph properties is refused', () => {
+  for (const sect of ['<w:sectPr/>', '<w:sectPr><w:pgSz w:w="1"/></w:sectPr>']) {
+    noMove(`${PAR(`<w:pPr><w:jc w:val="center"/><w:rPr><w:b/></w:rPr>${sect}</w:pPr>${T('here')}`)}${tail}`, /^Error: move refused: the paragraph holds w:sectPr: move it in Word$/);
+  }
+});
+
+test('move: only paragraphs that stand directly in the body, as the one moved and as the anchor', () => {
+  const OUT = /is not directly in the body of the document \(it is in a table, text box, content control or the like\): move it in Word$/;
+  const wrapped = {
+    'a table cell': (p) => `<w:tbl><w:tr><w:tc>${p}${PAR(T('closing'))}</w:tc></w:tr></w:tbl>`,
+    'a content control around paragraphs': (p) => `<w:sdt><w:sdtContent>${p}</w:sdtContent></w:sdt>`,
+    'custom XML': (p) => `<w:customXml>${p}</w:customXml>`,
+    'a text box': (p) => PAR(`<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${p}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`),
+    'a branch of AlternateContent': (p) => `<mc:AlternateContent><mc:Choice>${p}</mc:Choice></mc:AlternateContent>`,
+  };
+  for (const [name, wrap] of Object.entries(wrapped)) {
+    for (const op of ['moveAfter', 'moveBefore']) {
+      noMove(`${wrap(PAR(T('here')))}${tail}`, new RegExp(`^Error: move refused: the paragraph ${OUT.source}`), { op });
+      noMove(`${PAR(T('here'))}${tail}${wrap(PAR(T('inside')))}`, new RegExp(`^Error: move refused: the anchor ${OUT.source}`), { op, to: 'inside' });
+    }
+  }
+});
+
+test('move: not out of, and not into, a field that spans paragraphs', () => {
+  const toc = `${PAR(`${FC('begin')}${run('<w:instrText>TOC</w:instrText>')}${FC('separate')}${T('entry 1')}`)}${PAR(T('entry 2'))}${PAR(`${T('entry 3')}${FC('end')}`)}`;
+  const doc = `${PAR(T('here'))}${toc}${PAR(T('there'))}`;
+  const OUT = /^Error: move refused: the paragraph is part of a field that spans paragraphs: move it in Word$/;
+  const IN = /^Error: move refused: the paragraph would land inside a field that spans paragraphs: move it in Word$/;
+  noMove(doc, OUT, { from: 'entry 2' }); // plain words, but part of the field
+  noMove(doc, /holds w:fldChar: move it in Word$/, { from: 'entry 1' });
+  for (const [op, to] of [['moveAfter', 'entry 1'], ['moveBefore', 'entry 2'], ['moveAfter', 'entry 2'], ['moveBefore', 'entry 3']]) noMove(doc, IN, { op, to });
+  // right before the field and right after it are outside it
+  const { file } = sandbox(miniDocx(doc));
+  const d = bo.open(file, A);
+  const ids = d.ids.map((x) => x.id);
+  bo.edit(d, [move('moveAfter', ids[0], ids[3]), move('moveBefore', ids[0], ids[1])], A);
+  assert.deepEqual(d.ids.map((x) => x.id), ids);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('move: tracked changes, a paragraph saved twice and a macro file refuse it, as they refuse every edit', () => {
+  noMove(`${PAR(T('here'))}${tail}${PAR('<w:ins w:id="1"><w:r><w:t>new</w:t></w:r></w:ins>')}`, /tracked changes/);
+  const box = (p) => `<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${p}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`;
+  const twice = PAR(`<mc:AlternateContent><mc:Choice>${box(PAR(T('twin')))}</mc:Choice><mc:Fallback>${box(PAR(T('twin')))}</mc:Fallback></mc:AlternateContent>`);
+  noMove(`${PAR(T('here'))}${tail}${twice}`, /saved twice/, { from: 'twin' });
+  noMove(`${PAR(T('here'))}${tail}${twice}`, /saved twice/, { to: 'twin' });
+});
+
+test('move: the look before a forbidden element does not hide it', () => {
+  const looks = ['<w:pPr><w:pStyle w:val="a"/><w:tabs><w:tab w:val="left" w:pos="1"/></w:tabs><w:rPr><w:b/></w:rPr></w:pPr>', '<w:pPr/>', ''];
+  for (const pPr of looks) {
+    for (const [inner, element] of [UNMOVABLE['a tick box'], UNMOVABLE['an element nobody has heard of'], UNMOVABLE['a picture']]) {
+      noMove(`${PAR(`${pPr}${run(`<w:rPr><w:i/></w:rPr><w:t>here</w:t>`)}${inner}`)}${tail}`, new RegExp(`holds ${element}: move it in Word$`));
+    }
+  }
+});
+
+const TBL = (word) => `<w:tbl><w:tr><w:tc>${PAR(T(word))}</w:tc></w:tr></w:tbl>`;
+const UNSEEN = ' <w:bookmarkStart w:id="7" w:name="t"/>\n <w:proofErr w:type="spellStart"/><w:bookmarkEnd w:id="7"/> ';
+
+test('move: not the only paragraph between two tables, and not the last one after a table', () => {
+  const APART = /^Error: move refused: the paragraph keeps two tables apart: move it in Word$/;
+  const LAST = /^Error: move refused: the paragraph is the last paragraph after a table: move it in Word$/;
+  for (const gap of ['', ' \n ', UNSEEN, '<!-- c -->']) {
+    noMove(`${PAR(T('there'))}${TBL('a')}${gap}${PAR(T('solo'))}${gap}${TBL('b')}${PAR(T('end'))}`, APART, { from: 'solo' });
+    for (const close of ['', '<w:sectPr/>', '<w:sectPr><w:pgSz w:w="1"/></w:sectPr>']) {
+      noMove(`${PAR(T('there'))}${TBL('a')}${gap}${PAR(T('solo'))}${gap}${close}`, LAST, { op: 'moveBefore', from: 'solo' });
+    }
+  }
+});
+
+test('move: beside one table only, or with another paragraph still there, it moves', () => {
+  for (const [name, body] of Object.entries({
+    'before a table': `${PAR(T('there'))}${PAR(T('here'))}${TBL('a')}${PAR(T('end'))}`,
+    'after a table': `${PAR(T('there'))}${TBL('a')}${PAR(T('here'))}${PAR(T('end'))}<w:sectPr/>`,
+    'another before it': `${PAR(T('there'))}${TBL('a')}${PAR(T('other'))}${PAR(T('here'))}${TBL('b')}${PAR(T('end'))}`,
+    'another after it': `${PAR(T('there'))}${TBL('a')}${PAR(T('here'))}${PAR(T('other'))}${TBL('b')}${PAR(T('end'))}`,
+    'last, no table': `${PAR(T('there'))}${PAR(T('x'))}${PAR(T('here'))}<w:sectPr/>`,
+  })) {
+    const { file } = sandbox(miniDocx(body));
+    const d = bo.open(file, A);
+    const id = (word) => d.ids[paragraphs(docXml(file)).findIndex((p) => p.text === word)].id;
+    bo.edit(d, move('moveBefore', id('here'), id('there')), A);
+    assert.equal(paragraphs(docXml(file))[0].text, 'here', name);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] }, name);
+  }
+});

@@ -9,6 +9,14 @@ import path from 'node:path';
 import { sha } from './merkle.js';
 import { storeHome, toSlash } from './guard.js';
 
+/** The version of bareoffice that is running: every `open` line carries it (D43). package.json is read here only. */
+export const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
+/** What `history` counts, in the order it is printed, with the words for one and for more. One edit is one op of `edit`. */
+export const KINDS = { edits: ['edit', 'edits'], opens: ['open', 'opens'], quotes: ['quote', 'quotes'], outsideChanges: ['outside change', 'outside changes'] };
+/** Which of KINDS a ledger line's op is. */
+export const KIND = new Map([...['replace', 'insertAfter', 'insertBefore', 'delete', 'moveAfter', 'moveBefore'].map((op) => /** @type {[string, string]} */ ([op, 'edits'])), ['open', 'opens'], ['cite', 'quotes'], ['outside', 'outsideChanges']]);
+
 /**
  * Write a file atomically: temp file next to it, then rename. A failure leaves no temp file behind.
  * The temp name is fixed, so open() can remove one a hard kill left behind.
@@ -237,6 +245,7 @@ export function appendLine(p, line) {
     file_after: line.fileAfter,
     ...(line.quoteHash ? { quote_hash: line.quoteHash } : {}),
     ...(line.anchor ? { anchor: line.anchor } : {}),
+    ...(line.op === 'open' ? { version: VERSION } : {}),
     ...line.first,
   };
   const sig = `ed25519:${sign(null, Buffer.from(canon(signed)), signingKey()).toString('base64')}`;

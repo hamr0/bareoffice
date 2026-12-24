@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { Worker } from 'node:worker_threads';
 import { checkActor, guardPath } from '../guard.js';
+import { VERSION } from '../store.js';
 import { createProtocol, serve } from './protocol.js';
 import { validate } from './schema.js';
 import { createTools, FREE, STOPPED, UNTRUSTED } from './tools.js';
@@ -84,7 +85,7 @@ function run(name, args) {
 let queue = Promise.resolve();
 
 const protocol = createProtocol({
-  serverInfo: { name: 'bareoffice', title: 'bareoffice', version: JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version },
+  serverInfo: { name: 'bareoffice', title: 'bareoffice', version: VERSION },
   instructions: `Read and edit Word (.docx) documents, with a signed log of every change. Pass the absolute file path to every tool; open a file first. A document is a list of paragraphs, each with a chunk ID. Every change is logged under the name in "loggedAs", which is set when the server starts. ${UNTRUSTED}`,
   listTools: () => tools.map(({ run, ...t }) => t),
   callTool: (name, args) => {

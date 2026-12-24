@@ -4,7 +4,7 @@
 
 /**
  * One changed chunk. before/after are `sha256:<hex>`, null when the chunk is created / removed.
- * `addr` is human-readable: the position after the change (created, replaced) or before it (removed).
+ * `addr` is human-readable: the position after the change (created, replaced) or before it (removed). A move line holds two changes of one chunk: removed, then created.
  * @typedef {{chunk: string, addr: string, before: string|null, after: string|null}} Change
  */
 
@@ -16,13 +16,14 @@
  * @property {string|null} prev sha256 of the previous line's signed part + sig
  * @property {string} ts
  * @property {string} actor
- * @property {string} op open | cite | replace | insertAfter | insertBefore | delete | outside
+ * @property {string} op open | cite | replace | insertAfter | insertBefore | delete | moveAfter | moveBefore | outside
  * @property {Change[]} changes
  * @property {string} root_before
  * @property {string} root_after
  * @property {string} file_after
  * @property {string} [quote_hash] cite lines only: sha256 of the quoted words (D27), so the ledger proves which words were quoted
- * @property {string} [anchor] insertAfter and insertBefore lines only: the chunk ID the caller pointed at (D29)
+ * @property {string} [anchor] insert and move lines only: the chunk ID the caller pointed at (D29)
+ * @property {string} [version] open lines only: the bareoffice that wrote it (D43); older ledgers have none
  * @property {string} [path]
  * @property {Chunk[]} [ids]
  */
@@ -47,7 +48,9 @@
  * @typedef {{op: 'replace', chunk: string, text: string}
  *   | {op: 'insertAfter', chunk: string, text: string}
  *   | {op: 'insertBefore', chunk: string, text: string}
- *   | {op: 'delete', chunk: string}} Op
+ *   | {op: 'delete', chunk: string}
+ *   | {op: 'moveAfter', chunk: string, anchor: string}
+ *   | {op: 'moveBefore', chunk: string, anchor: string}} Op
  */
 
 /**

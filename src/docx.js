@@ -47,6 +47,14 @@ const HARMLESS = new Set([...CARRIES, 'w:t', 'w:proofErr', 'w:lastRenderedPageBr
 const PROPS = new Set(['w:pPr', 'w:rPr', 'w:smartTagPr', 'w:sdtPr', 'w:sdtEndPr']);
 // A content control (<w:sdt>) is a mere wrapper if its <w:sdtPr> holds nothing but these.
 const WRAPPER_PR = new Set(['w:rPr', 'w:alias', 'w:tag', 'w:id', 'w:richText']);
+// What `move` carries (D42): every element inside the paragraph, unknown means refused. LOOK is its properties: each brings
+// all it holds, except a section break.
+const LOOK = new Set(['w:pPr', 'w:rPr']);
+const MOVABLE = new Set([...LOOK, 'w:r', 'w:t', 'w:tab', 'w:br', 'w:cr', 'w:noBreakHyphen', 'w:hyperlink',
+  'w:bookmarkStart', 'w:bookmarkEnd', 'w:proofErr', 'w:lastRenderedPageBreak']);
+// What may stand between a paragraph and a table without keeping them apart.
+const UNSEEN = new Set(['w:bookmarkStart', 'w:bookmarkEnd', 'w:proofErr']);
+const W_ID = /\sw:id\s*=\s*(?:"([^"]*)"|'([^']*)')/;
 const FIELD_CHAR = /\sw:fldCharType\s*=\s*(?:"([^"]*)"|'([^']*)')/;
 const SPECIAL = 'the change touches text that Word fills in or keeps in a special form (a field, a form box, an emoji): replace refused';
 // The characters of the 'fixed' segments, as the refusal below names them.
@@ -123,10 +131,10 @@ export function soundTags(xml) {
  * Throws if a tracked change is outstanding (D33). A stray close tag is ignored: refusing broken tags is D31's job.
  * @param {string} xml
  * @param {Para} p
- * @returns {{plain: Set<number>, marks: number[], before: boolean, after: boolean, cut: boolean, form: boolean}} plain: tagStart of every <w:t> of `p` that
+ * @returns {{plain: Set<number>, marks: number[], before: boolean, after: boolean, cut: boolean, form: boolean, body: boolean}} plain: tagStart of every <w:t> of `p` that
  * replace may change, and of every tab, line break and non-breaking hyphen that sits in a run where replace may add a <w:t>. marks: the offsets in the text of `p`, in order, where something that is not text sits. before / after: the point right before / after `p` is inside a field or a special content control.
  * cut: deleting `p` would take only part of one. form: `p` holds a form piece (a content control that is not a mere
- * wrapper, a citation not counted, or an old-style form field), in a text box inside it too.
+ * wrapper, a citation not counted, or an old-style form field), in a text box inside it too. body: `p` stands directly in w:body.
  */
 function survey(xml, p) {
   /** @type {Set<number>} */ const plain = new Set();
@@ -142,9 +150,10 @@ function survey(xml, p) {
   let before = false;
   let after = false;
   let locked = false;
+  let body = false;
   for (const t of tags(xml)) {
     const top = open[open.length - 1];
-    if (t.start === p.start) { locked = top.locked || top.form; before = locked || field > 0; }
+    if (t.start === p.start) { locked = top.locked || top.form; before = locked || field > 0; body = top.name === 'w:body'; }
     if (t.close) {
       if (top.name === t.name) {
         open.pop();
@@ -178,7 +187,7 @@ function survey(xml, p) {
     }
     if (t.end === p.end) after = locked || field > 0;
   }
-  return { plain, marks, before, after, cut: before || after || stray, form };
+  return { plain, marks, before, after, cut: before || after || stray, form, body };
 }
 
 /**
@@ -726,6 +735,72 @@ function insert(xml, p, text, side) {
 export const insertAfter = (xml, p, text) => insert(xml, p, text, 'after');
 /** @param {string} xml @param {Para} p @param {string} text */
 export const insertBefore = (xml, p, text) => insert(xml, p, text, 'before');
+
+/**
+ * The first element inside `p` that `move` does not carry (D42), or '' when it carries them all. A bookmark must begin and end in `p`.
+ * @param {string} xml
+ * @param {Para} p
+ */
+function unmovable(xml, p) {
+  /** @type {Set<string>} */ const marks = new Set(); // the w:id of each bookmark begun and not yet ended
+  let look = 0; // depth inside a property element
+  for (const t of tags(xml, p.openEnd)) {
+    if (t.start >= p.end) break;
+    if (t.close) { if (look) look -= 1; continue; }
+    if (look ? t.name === 'w:sectPr' : !MOVABLE.has(t.name)) return t.name;
+    if (!t.empty && (look || LOOK.has(t.name))) look += 1;
+    if (t.name === 'w:bookmarkStart' || t.name === 'w:bookmarkEnd') {
+      const m = W_ID.exec(xml.slice(t.start, t.end));
+      const id = m ? m[1] ?? m[2] : '';
+      if (t.name === 'w:bookmarkStart') marks.add(id);
+      else if (!marks.delete(id)) return `${t.name} without its start`;
+    }
+  }
+  return marks.size ? 'w:bookmarkStart without its end' : '';
+}
+
+/**
+ * Why `p`, standing in the body, must stay where it is for the sake of a table before it, or ''. Word shows two tables that
+ * touch as one, and a body does not end in a table.
+ * @param {string} xml
+ * @param {Para} p
+ */
+function holdsTable(xml, p) {
+  let prev; let next;
+  for (const t of tags(xml)) {
+    if (UNSEEN.has(t.name) || (t.start >= p.start && t.start < p.end)) continue;
+    if (t.start >= p.end) { next = t; break; }
+    prev = t;
+  }
+  if (!prev?.close || prev.name !== 'w:tbl') return '';
+  if (next?.name === 'w:tbl') return 'keeps two tables apart';
+  return next?.name === 'w:sectPr' || next?.name === 'w:body' ? 'is the last paragraph after a table' : '';
+}
+
+/**
+ * Move `p`, byte for byte, right after or before `ref` (D42). Returns the two cuts of `xml` that do it, in rising order:
+ * [from, to, new xml].
+ * @param {string} xml
+ * @param {Para} p
+ * @param {Para} ref
+ * @param {'before'|'after'} side
+ * @returns {[number, number, string][]}
+ */
+export function moveParagraph(xml, p, ref, side) {
+  const own = survey(xml, p);
+  const there = survey(xml, ref);
+  if (!own.body || !there.body) throw new Error(`move refused: the ${own.body ? 'anchor' : 'paragraph'} is not directly in the body of the document (it is in a table, text box, content control or the like): move it in Word`);
+  const found = unmovable(xml, p);
+  if (found) throw new Error(`move refused: the paragraph holds ${found}: move it in Word`);
+  if (own.cut) throw new Error('move refused: the paragraph is part of a field that spans paragraphs: move it in Word');
+  if (there[side]) throw new Error('move refused: the paragraph would land inside a field that spans paragraphs: move it in Word');
+  const holds = holdsTable(xml, p);
+  if (holds) throw new Error(`move refused: the paragraph ${holds}: move it in Word`);
+  const at = side === 'after' ? ref.end : ref.start;
+  /** @type {[number, number, string]} */ const put = [at, at, xml.slice(p.start, p.end)];
+  /** @type {[number, number, string]} */ const cut = [p.start, p.end, ''];
+  return at <= p.start ? [put, cut] : [cut, put];
+}
 
 /** @param {string} xml @param {Para} p */
 export function deleteParagraph(xml, p) {

@@ -10,7 +10,7 @@ import { verify, history } from './index.js';
 import { checkLedger } from './check.js';
 import { guardPath, isBug } from './guard.js';
 import { sha } from './merkle.js';
-import { ledgerPath, publicKey, readSettled } from './store.js';
+import { ledgerPath, publicKey, readSettled, KINDS, KIND } from './store.js';
 
 const USAGE = `usage:
   bareoffice mcp --actor <name> [--folder <path>]   the MCP server, over stdio
@@ -65,10 +65,6 @@ function verifyCommand(file, from) {
   for (const r of result.redacted ?? []) say(`  blanked text, not a problem: line ${r.line}, ${show(r.hash)}`);
 }
 
-// what is counted, in the order it is printed; an edit is any of the four ops
-const KINDS = { edit: ['edit', 'edits'], open: ['open', 'opens'], quote: ['quote', 'quotes'], outside: ['outside change', 'outside changes'] };
-const KIND = new Map([['replace', 'edit'], ['insertAfter', 'edit'], ['insertBefore', 'edit'], ['delete', 'edit'], ['open', 'open'], ['cite', 'quote'], ['outside', 'outside']]);
-
 /** @param {string} file */
 function historyCommand(file) {
   const real = guarded(file);
@@ -85,7 +81,7 @@ function historyCommand(file) {
   const words = (/** @type {string|null} */ t) => (t === null ? '(redacted)' : show(t));
   /** @type {Map<string, Map<string, Record<string, number>>>} day, then actor, in the order they first appear */ const days = new Map();
   for (const e of events) {
-    say(`${show(e.seq)}  ${show(e.ts)}  ${show(e.actor)}  ${show(e.op)}`);
+    say(`${show(e.seq)}  ${show(e.ts)}  ${show(e.actor)}  ${show(e.op)}${e.version ? `  bareoffice ${show(e.version)}` : ''}`);
     for (const c of e.changes) {
       const at = `     ${show(c.addr)}`;
       if (e.op === 'cite') { say(`${at} quote: ${words(e.quote ?? null)}`); continue; }

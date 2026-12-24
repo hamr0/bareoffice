@@ -4,11 +4,20 @@
 
 ### Fixed
 
+- `history` and `open` on a log line that is JSON but not a ledger line say
+  which line it is and to run `verify`, not a `TypeError`.
 - A document with a character reference beyond Unicode (`&#x110000;` and up) is
   refused as a bad file with a plain message, not `Invalid code point`.
 
 ### Added
 
+- **`edit` can move a paragraph:** `{op: 'moveAfter' | 'moveBefore', chunk,
+  anchor}`. It keeps its ID, history and look. Plain paragraphs only, standing
+  directly in the body; anything else is refused with "move it in Word".
+- **Every `open` line carries the version of bareoffice that wrote it**,
+  signed. `history` returns it. Older logs stay valid.
+- **The MCP `history` answer has `counts`** per kind (edits, opens, quotes,
+  outside changes) next to `total`.
 - **A `bareoffice` command** for the operator: `mcp` (the server), `verify`,
   `history` (every event, then counts per UTC day and actor) and `export` (the
   log and the public key, never the private one, overwriting nothing). `verify

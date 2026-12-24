@@ -23,6 +23,10 @@ const docx = (...lines) => miniDocx(lines.map(P).join(''));
 const LINES = ['Alpha line one.', 'Bravo line two.', 'Charlie line three.'];
 const replace = (chunk, text) => ({ op: 'replace', chunk, text });
 
+/** `history`'s counts: all four, zeros included. */
+const tally = (some) => ({ edits: 0, opens: 0, quotes: 0, outsideChanges: 0, ...some });
+/** The XML of each paragraph of the body, for documents with no nested ones. */
+const paraXml = (file) => docXml(file).match(/<w:p>.*?<\/w:p>/g);
 /** A fresh folder, store and document. */
 const box = (buf = docx(...LINES), name = 'doc.docx') => sandbox(buf, name);
 /** Run `fn` with this process looking at the store of `b`. `fn` must be synchronous. */
@@ -264,7 +268,7 @@ describe('mcp', { concurrency: true, timeout: 180_000 }, () => {
     await s.no('edit', { file, edits: [replace('nosuchid', 'x')] }, /no such chunk: nosuchid/);
     await s.no('cite', { file, chunk: 'nosuchid', quote: 'Alpha' }, /no such chunk/);
     // nothing for the chunk is not an empty log: the note says so, and how long the log is
-    const note = (n) => ({ total: 0, events: [], note: `nothing is logged for this chunk; the log of the whole document has ${n} (call history without "chunk")` });
+    const note = (n) => ({ total: 0, counts: tally(), events: [], note: `nothing is logged for this chunk; the log of the whole document has ${n} (call history without "chunk")` });
     assert.deepEqual(await s.ok('history', { file, chunk: 'nosuchid' }), note('1 event'));
     await s.ok('cite', { file, chunk: (await s.open(file))[0], quote: 'Alpha' });
     assert.deepEqual(await s.ok('history', { file, chunk: 'nosuchid' }), note('3 events'));
@@ -319,6 +323,42 @@ describe('mcp', { concurrency: true, timeout: 180_000 }, () => {
     assert.deepEqual(r.changed.filter((c) => ids.includes(c.chunk)).map((c) => c.chunk), [ids[1], ids[2]]);
   }, { buf: docx('one', 'two', 'three', 'four', 'five', 'six'), changed: true }));
 
+  test('move: the answer gives the new address, history has the anchor and both places, the file keeps the paragraph', () => session(async ({ s, file, ids }) => {
+    const tool = (await s.send('tools/list')).result.tools;
+    const edit = tool.find((t) => t.name === 'edit');
+    assert.match(edit.description, /moveAfter \/ moveBefore: put paragraph "chunk" right after or before paragraph "anchor"; it keeps its ID, history and look, so reorder by moving, never by delete and retype\./);
+    assert.match(edit.description, /several moveAfter on one anchor do the same/);
+    assert.match(tool.find((t) => t.name === 'history').description, /"total" counts every event, "counts" how many of each kind\./);
+    const raw = paraXml(file);
+    const move = (op, chunk, anchor) => ({ op, chunk, anchor });
+    const r = await s.ok('edit', { file, edits: [move('moveAfter', ids[0], ids[3])] });
+    assert.deepEqual(r, { written: 1, changed: [{ chunk: ids[0], addr: 'p:4', starts: 'one' }], loggedAs: 'hostile' });
+    assert.deepEqual(paraXml(file), [raw[1], raw[2], raw[3], raw[0]]);
+    // moved and replaced in one call, either way round; two moveAfter on one anchor land in reverse order
+    const both = await s.ok('edit', { file, edits: [replace(ids[1], 'TWO'), move('moveBefore', ids[1], ids[0]), move('moveAfter', ids[2], ids[0]), move('moveAfter', ids[3], ids[0]), replace(ids[2], 'THREE')] });
+    assert.deepEqual(both.changed.map((c) => [c.chunk, c.addr, c.starts]), [[ids[1], 'p:1', 'TWO'], [ids[3], 'p:3', 'four'], [ids[2], 'p:4', 'THREE']]);
+    assert.deepEqual(texts(file), ['TWO', 'one', 'four', 'THREE']);
+    const h = await s.ok('history', { file, chunk: ids[0] });
+    assert.deepEqual(h.events.map((e) => [e.op, e.anchor, e.changes.map((c) => c.addr)]), [['moveAfter', ids[3], ['p:1', 'p:4']]]);
+    assert.deepEqual(h.counts, tally({ edits: 1 }));
+    await s.no('edit', { file, edits: [{ ...replace(ids[0], 'x'), anchor: ids[1] }] }, /^edit 1 of 1: "anchor" is only for moveAfter and moveBefore, not replace$/);
+    await s.no('edit', { file, edits: [{ ...move('moveAfter', ids[0], ids[1]), text: 'x' }] }, /^edit 1 of 1: moveAfter takes no "text": the paragraph moves as it is$/);
+    await s.no('edit', { file, edits: [{ op: 'moveBefore', chunk: ids[0] }] }, /^edit 1 of 1: moveBefore needs "anchor"/);
+    await s.no('edit', { file, edits: [move('moveAfter', ids[0], ids[0])] }, /^edit 1 of 1: edit changes nothing$/);
+  }, { buf: docx('one', 'two', 'three', 'four'), changed: true }));
+
+  test('history counts: all four kinds over the whole log, zeros included; an open line carries the version', () => session(async ({ s, b, file }) => {
+    fs.writeFileSync(file, docx('Alpha typed in Word.', 'Bravo.'));
+    const ids = await s.open(file);
+    await s.ok('cite', { file, chunk: ids[0], quote: 'Word' });
+    await s.ok('edit', { file, edits: [replace(ids[1], 'Bravo!'), { op: 'moveBefore', chunk: ids[1], anchor: ids[0] }] });
+    const all = await s.ok('history', { file });
+    assert.deepEqual([all.total, all.counts], [6, tally({ opens: 2, outsideChanges: 1, quotes: 1, edits: 2 })]);
+    assert.deepEqual((await s.ok('history', { file, from: 6 })).counts, all.counts);
+    assert.deepEqual((await s.ok('history', { file, chunk: ids[1] })).counts, tally(at(b, () => bo.history(file, ids[1])).length === 3 ? { outsideChanges: 1, edits: 2 } : { edits: 2 }));
+    assert.deepEqual(all.events.map((e) => e.version).filter(Boolean), Array(2).fill(JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version));
+  }, { changed: true }));
+
   test('outline and read: at most 100 paragraphs in the outline; pages that together are the whole, none twice', async () => {
     const lines = Array.from({ length: 130 }, (_, i) => `${i + 1} ${'y'.repeat(i === 60 ? 30_000 : 400 + i * 3)}`);
     await session(async ({ s, b, file }) => {
@@ -363,8 +403,10 @@ describe('mcp', { concurrency: true, timeout: 180_000 }, () => {
         pages += 1;
       } while (from);
       assert.ok(pages > 1);
+      const page0 = await s.ok('history', { file, chunk });
+      assert.deepEqual(page0.counts, tally(chunk ? { edits: 3 } : { edits: 6, opens: 1, quotes: 1 }));
       assert.deepEqual(got, JSON.parse(JSON.stringify(whole)), String(chunk));
-      assert.deepEqual(await s.ok('history', { file, chunk, from: whole.length + 1 }), { total: whole.length, events: [] });
+      assert.deepEqual(await s.ok('history', { file, chunk, from: whole.length + 1 }), { total: whole.length, counts: page0.counts, events: [] });
     }
   }, { changed: true }));
 

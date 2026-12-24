@@ -61,6 +61,26 @@ test('crash 2: the log line is written but the file cannot be replaced: flagged 
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
+test('crash 2b: a move logged but never written: flagged by verify, healed by the next open, the file as it was', skipRoot, () => {
+  const { dir, file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const fileBefore = fs.readFileSync(file);
+  const ids = doc.ids.map((x) => x.id);
+  locked(dir, 0o555, 0o755, () => assert.throws(() => bo.edit(doc, { op: 'moveAfter', chunk: ids[3], anchor: ids[6] }, A), /edit is logged but the file could not be written/));
+  assert.deepEqual(fs.readFileSync(file), fileBefore);
+  assert.deepEqual(doc.ids.map((x) => x.id), ids, 'the handle kept its order');
+  assert.ok(bo.verify(file).problems.some((p) => /file on disk differs/.test(p)));
+  const again = bo.open(file, A);
+  assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'moveAfter', 'outside', 'open']);
+  assert.deepEqual(again.ids.map((x) => x.h), doc.ids.map((x) => x.h), 'the old order is back');
+  // the put-back is an outside change like any other: it has no move in it, so the paragraph that had moved gets a new ID
+  assert.deepEqual(again.ids.map((x) => x.id).filter((_, k) => k !== 3), ids.filter((_, k) => k !== 3));
+  assert.notEqual(again.ids[3].id, ids[3]);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  bo.edit(again, { op: 'moveAfter', chunk: again.ids[3].id, anchor: ids[6] }, A);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
 test('crash 3: a hard kill in the middle of the atomic file write leaves a temp file: the next open removes it and the doc is fine', () => {
   const { dir, file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
