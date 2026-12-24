@@ -74,6 +74,7 @@ Neither one leaves a trail you can trust. You can't tell **which cell or paragra
 | D38 | **New text may hold tabs.** In `replace`, `insertAfter` and `insertBefore`; each is written as a Word tab (`<w:tab/>`). Line breaks still cannot be written, and a tab, line break or non-breaking hyphen that is already there still cannot be removed. Why: a form line or a list set out with tabs cannot be filled in or added to without one, and a refusal sent agents to worse ways round (§7.1, rounds 1 and 2). (hamr, 2026-12-24) |
 | D39 | **`delete` refuses a paragraph that holds a form piece:** a content control that is not a mere wrapper (date picker, tick box, drop-down, text box to fill in; D32) or an old-style form field. A citation control does not count, and neither do fields Word fills in by itself, such as a page number: those paragraphs can be deleted. Why: `replace` protects a form piece, and deleting the line and typing it again was a way round that. Auto-filled fields are common in normal text, and people do want those paragraphs gone. (hamr, 2026-12-24) |
 | D40 | **The server gives each call 10 seconds; one that is still working then is stopped and refused.** Nothing has been written at that point: once a call starts to write it is never stopped, so a stop cannot land between the ledger line and the file. The library itself has no limit. Settles the slow-file part of D28. (2026-12-24; the 10 seconds is the orchestrator's pick, hamr can change it) |
+| D41 | **What the CLI prints and hands over.** `history` ends with counts per day and actor, edits apart from opens, quotes and outside changes. `export` hands over the ledger and `key.pub`; `verify --from <folder>` checks a file against them. (Counts: hamr, 2026-12-24; the `--from` name and the exit codes are the orchestrator's pick, hamr can change them) |
 | D19 | **The history follows a moved or renamed doc.** bareoffice finds the log whose last `file_after` matches the file's hash. (Claude's pick, not objected to; flip if wanted) |
 
 ---
@@ -544,6 +545,27 @@ Must be able to fail on: a slow file is refused after the limit, a second file t
 - **Known:** the 10 s is wall time, so on a very busy machine a big but normal file can be refused. Not run on Windows or macOS.
 - **Tests:** the full run has 369 tests, 368 pass, 0 fail, 1 skipped. The official MCP TypeScript SDK passed again.
 - No run in the five rounds (516 in all) broke a file or made the ledger false.
+- **hamr accepted the two misses (2026-12-24): step 4 is a go.** The marks are not rewritten and the misses stay recorded as misses. Where 61 most likely came from: 63 paragraphs less two, the title and the last line, with the intro line forgotten. The server had answered "30 written" twice, and the agent did not ask for the history.
+- **Seen on the way, left as it is for agents:** `total` in the `history` tool counts every event, so a file with 60 edits says 61, the `open` line being one of them. Saying it per kind there would change the tool, and every case would run again.
+
+**Step 5 plan (written before the code, 2026-12-24).** One file, `src/cli.js`, and `"bin": {"bareoffice": "src/cli.js"}`. Four commands and nothing that edits (D35). Paths may be relative here: a person types them.
+
+| Command | What it does |
+|---|---|
+| `bareoffice mcp --actor <name> [--folder <path>]` | starts the server of step 3, unchanged |
+| `bareoffice verify <file>` | says ok, or names each problem; blanked texts are listed, and are not a problem |
+| `bareoffice verify <file> --from <folder>` | the same check against an exported copy instead of the store |
+| `bareoffice history <file>` | every event with its words before and after, then the counts per day and actor: `2026-12-24  claude-code: 60 edits, 1 open` (hamr, 2026-12-24). Days are UTC, as in the log |
+| `bareoffice export <file> <folder>` | copies the ledger (`<name>.jsonl`) and `key.pub` into the folder; prints the key's fingerprint |
+
+- **Exit codes:** 0 done and fine; 1 `verify` found a problem; 2 the command could not run (bad arguments, no log, a refused path).
+- **`--from` does not compare the path** in the first line with where the file is now, since an auditor has it somewhere else; it prints the path the log was made for. All other checks stay. Whoever swaps the ledger and the `key.pub` together can forge an export, so `verify --from` prints the fingerprint to compare with the one the operator read out.
+- **`export` never overwrites:** a ledger already there is refused, and so is a different `key.pub`. The same `key.pub` is fine, so several documents can go into one folder. It does not copy the private key or the document, and says that the log holds the document's words.
+- **`history` does not hide a bad log:** it runs `verify` too, and says so when that finds a problem.
+- **Words from a document or a log are not trusted by the terminal:** control and invisible characters are printed as codes.
+- The library's public functions stay as they are.
+
+Must be able to fail on: `verify` exits with 1 for a changed file, a changed log line and a missing log; an export checks out on another path with an empty store, and stops checking out when a word, a line or the key is changed; the counts are right for two actors, over midnight UTC, with opens, quotes and an outside change kept apart from edits; an escape code in a log line does not reach the terminal; `export` leaves what is already in the folder alone. No agent case runs again: what an agent sees does not change.
 
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
