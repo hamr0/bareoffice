@@ -1,5 +1,5 @@
 // borrowed-from: mailproof src/mcp/protocol.js@ad4a512
-// Changed: tools here are synchronous, so requests run one at a time, and the parts for concurrent ones are gone (cancelled
+// Changed: the server queues the tool calls and waits for them itself, so the parts for concurrent ones are gone (cancelled
 // requests, waiting for requests in flight with a grace time); so are the test options (maxLineBytes) and unused exports.
 // The MCP protocol core: newline-delimited JSON-RPC 2.0, stdlib only. `initialize`, `ping`, `tools/list`, `tools/call`;
 // notifications get no reply; batches are answered as a batch. It knows nothing about bareoffice: a server plugs in
@@ -25,7 +25,7 @@ const isId = (id) => typeof id === 'string' || typeof id === 'number';
  * @property {{ name: string, title: string, version: string }} serverInfo
  * @property {string} instructions
  * @property {() => unknown[]} listTools
- * @property {(name: string, args: Record<string, unknown>) => object | null} callTool  null: no such tool (-32602). A throw is a bug: -32603.
+ * @property {(name: string, args: Record<string, unknown>) => object | Promise<object> | null} callTool  null: no such tool (-32602). A throw or a rejection is a bug: -32603.
  * @property {(line: string) => void} log
  */
 
@@ -118,8 +118,8 @@ function readLines(input, h) {
 }
 
 /**
- * Serve one connection: read lines and answer each, until the input ends or `signal` aborts. A tool call runs to its end
- * before anything else, so a signal is only seen between calls: it never cuts off a write.
+ * Serve one connection: read lines and answer each, until the input ends or `signal` aborts. No more is read then; answers
+ * still in the making are written as they come.
  * @param {{ input: NodeJS.ReadableStream, write: (s: string) => unknown, protocol: ReturnType<typeof createProtocol>, signal: AbortSignal }} o
  * @returns {Promise<void>}
  */

@@ -152,6 +152,14 @@ function staleLock(lock) {
   } catch { return false; } // gone already: the next create attempt will tell
 }
 
+/** @type {(() => void)|null} */ let gate = null;
+/**
+ * Not public API. `fn` runs before every write of this thread, all of which go through withLock, and may throw to stop it:
+ * how the MCP worker makes sure a call that was stopped never writes (D40).
+ * @param {() => void} fn
+ */
+export function setWriteGate(fn) { gate = fn; }
+
 /**
  * Run `fn` holding the ledger's exclusive write lock, `<ledger>.lock`, created with O_EXCL and holding our pid.
  * Two processes that opened the same document cannot both pass checkTail and append the same seq. A lock left by a
@@ -162,6 +170,7 @@ function staleLock(lock) {
  * @returns {T}
  */
 export function withLock(p, fn) {
+  gate?.(); // before anything is made: not the folder, not the lock file
   const lock = `${p}.lock`;
   fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
   const end = Date.now() + LOCK_WAIT_MS;

@@ -46,7 +46,7 @@ The full list, with when to use each, signature, how it fails and an example, is
 
 ## MCP server
 
-`node node_modules/bareoffice/src/mcp/server.js --actor <name> [--folder <path>]`, newline-delimited JSON-RPC over stdio. Start-up is refused (stderr, exit 2) with no actor or one the library would refuse, a `--folder` that is not an existing directory given by absolute path, or an unknown or repeated argument. It ends when stdin closes, or on SIGTERM or SIGINT, after the call in hand.
+`node node_modules/bareoffice/src/mcp/server.js --actor <name> [--folder <path>]`, newline-delimited JSON-RPC over stdio. Start-up is refused (stderr, exit 2) with no actor or one the library would refuse, a `--folder` that is not an existing directory given by absolute path, or an unknown or repeated argument. It ends when stdin closes, or on SIGTERM or SIGINT. On a signal the call in hand is finished and answered, and calls still waiting are refused unrun; when stdin closes, every call already sent is run first.
 
 Eight tools with the library's names. No tool takes an actor, and an unknown argument is refused. `file` is an absolute path; with `--folder` it must resolve inside that folder. `read`, `find`, `edit` and `cite` need a file `open`ed in this server.
 
@@ -61,7 +61,9 @@ Eight tools with the library's names. No tool takes an actor, and an unknown arg
 | `verify` | `file` | as `verify` |
 | `history` | `file`, `chunk?`, `from?` | `total`, `events`, `next?`; `from` is the place in the list, counted from 1; `note` when a `chunk` has no events, with the count for the whole document |
 
-`read` and `history` come in pages of about 12,000 characters of document text (a longer single item comes whole): call again with `from` set to `next`. A refusal is a tool result with `isError` and the library's message, cut at 2000 characters; a fault in the server is the JSON-RPC error `-32603`. One request runs at a time, so a slow file holds up the others (there is no time limit per file yet).
+`read` and `history` come in pages of about 12,000 characters of document text (a longer single item comes whole): call again with `from` set to `next`. A refusal is a tool result with `isError` and the library's message, cut at 2000 characters; a fault in the server is the JSON-RPC error `-32603`.
+
+**One call at a time, 10 seconds each.** Tool calls run in the order they came, in a worker thread; `ping`, `initialize`, `tools/list` and argument errors are answered at once. A call still working 10 seconds after it started (time spent waiting for its turn does not count) is stopped and refused: `stopped after 10 seconds: nothing was written. Try fewer edits in a call; if it is still stopped, this file is too slow to handle here`. A call that has begun to write is never stopped: it is waited for, however long, and gives its real answer. Documents stay open across a stop. A worker that dies (out of memory, a fault) answers its call with `-32603` and is replaced; if that call had begun to write, the next one says to open the file again. The limit is not an option, and the library itself has none.
 
 ## Architecture
 
@@ -77,7 +79,7 @@ One ledger per document. Each line has a `signed` part (seq, prev hash, time, ac
 
 - Guaranteed: an edit, read or quote that went through bareoffice is in a signed chain; deleting or reordering a middle line, or changing a signed field, is caught by `verify`; a change made outside bareoffice is logged on the next `open` as `outside`, actor `unknown`.
 - Not guaranteed: the newest lines can be cut until a later stamp; whoever holds the key can sign; document text is untrusted data and may carry instructions aimed at the agent. Acting on it is the agent's responsibility.
-- Not a file vetter: bareoffice never damages a file and never lies in the log, but it does not check for malware or hostile content. Whoever hands the file over does that first (for example with ClamAV). A rigged file can make a read slow.
+- Not a file vetter: bareoffice never damages a file and never lies in the log, but it does not check for malware or hostile content. Whoever hands the file over does that first (for example with ClamAV). A rigged file can make a read slow (the MCP server stops it after 10 seconds; the library does not).
 
 ## Gotchas
 

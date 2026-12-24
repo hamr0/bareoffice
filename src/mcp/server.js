@@ -1,14 +1,17 @@
-// The bareoffice MCP server over stdio: node server.js --actor <name> [--folder <path>]. This file is start-up only: the
-// settings, then the tools of tools.js served by protocol.js. The actor is fixed here (D20): no tool takes a name.
+// The bareoffice MCP server over stdio: node server.js --actor <name> [--folder <path>]. This file is the main thread: the
+// settings, protocol.js, the input check, and the limit on each call (D40). The calls run in worker.js, one at a time; the
+// open documents held here are the ones that count. The actor is fixed here (D20): no tool takes a name.
 // stdout carries protocol messages only; everything else goes to stderr.
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
-import { checkActor, guardPath, isBug } from '../guard.js';
+import { Worker } from 'node:worker_threads';
+import { checkActor, guardPath } from '../guard.js';
 import { createProtocol, serve } from './protocol.js';
 import { validate } from './schema.js';
-import { createTools, UNTRUSTED } from './tools.js';
+import { createTools, FREE, STOPPED, UNTRUSTED } from './tools.js';
 
-const MAX_MESSAGE = 2000;
+// The tests shorten the limit with a global, which only code loaded into this process can set: no argument, no variable.
+const limit = () => /** @type {any} */ (globalThis).bareofficeTestLimitMs ?? 10_000;
 
 /** The arguments, checked. parseArgs refuses unknown ones, bare words and a flag with no value. @param {string[]} args */
 function settings(args) {
@@ -29,8 +32,57 @@ try { config = settings(process.argv.slice(2)); } catch (e) {
   process.exit(2);
 }
 
-const tools = createTools(config);
+const tools = createTools(config); // the list and the input schemas; nothing runs in this thread
 const answer = (/** @type {string} */ text, /** @type {boolean} */ isError) => ({ content: [{ type: 'text', text }], isError });
+const stop = new AbortController();
+
+/** The open documents, as they were after the last finished call. @type {Map<string, import('../types.js').Doc>} */
+const docs = new Map();
+/** @type {Worker | undefined} */ let worker;
+function start() {
+  const w = new Worker(new URL('./worker.js', import.meta.url), { workerData: { config, docs }, stdout: true });
+  w.stdout.pipe(process.stderr, { end: false }); // whatever a worker prints: stdout is the protocol's
+  w.on('error', (e) => process.stderr.write(`${e.stack ?? e}\n`));
+  w.on('exit', () => { if (worker === w) worker = undefined; });
+  return w;
+}
+worker = start();
+
+/**
+ * One call in the worker. The limit runs from the moment the worker takes it up; a call that has begun to write by then is
+ * waited for. Rejects for a bug in the call and for a worker that died.
+ * @param {string} name @param {Record<string, unknown>} args
+ * @returns {Promise<object>}
+ */
+function run(name, args) {
+  if (stop.signal.aborted) return Promise.resolve(answer('not run: the server is stopping. Nothing was written', true));
+  const w = (worker ??= start());
+  const flag = new Int32Array(new SharedArrayBuffer(4));
+  return new Promise((resolve, reject) => {
+    /** @type {NodeJS.Timeout | undefined} */ let timer;
+    const end = () => { clearTimeout(timer); w.off('message', onMessage); w.off('exit', onExit); };
+    const onExit = () => { end(); reject(new Error('the worker died during a call')); };
+    const onTime = (/** @type {number} */ ms) => {
+      if (Atomics.compareExchange(flag, 0, FREE, STOPPED) !== FREE) return; // it is writing: its real answer will come
+      end();
+      worker = start();
+      w.terminate();
+      resolve(answer(`stopped after ${ms / 1000} seconds: nothing was written. Try fewer edits in a call; if it is still stopped, this file is too slow to handle here`, true));
+    };
+    const onMessage = (/** @type {any} */ m) => {
+      if (m.started) { const ms = limit(); timer = setTimeout(onTime, ms, ms); return; }
+      end();
+      for (const [file, doc] of m.docs) docs.set(file, doc);
+      if (m.bug) reject(m.bug); else resolve(m.answer);
+    };
+    w.postMessage({ name, args, flag }); // first: if it throws (arguments too deeply nested to copy), no listener is left behind
+    w.on('message', onMessage);
+    w.on('exit', onExit);
+  });
+}
+/** The calls so far, run in the order they came. @type {Promise<unknown>} */
+let queue = Promise.resolve();
+
 const protocol = createProtocol({
   serverInfo: { name: 'bareoffice', title: 'bareoffice', version: JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version },
   instructions: `Read and edit Word (.docx) documents, with a signed log of every change. Pass the absolute file path to every tool; open a file first. A document is a list of paragraphs, each with a chunk ID. Every change is logged under the name in "loggedAs", which is set when the server starts. ${UNTRUSTED}`,
@@ -40,15 +92,15 @@ const protocol = createProtocol({
     if (!tool) return null;
     const bad = validate(tool.inputSchema, args);
     if (bad) return answer(bad, true);
-    try { return answer(JSON.stringify(tool.run(args)), false); } catch (e) {
-      if (isBug(e)) throw e; // a fault of ours is a protocol error, never a refusal of the document
-      return answer(String(/** @type {Error} */ (e)?.message ?? e).slice(0, MAX_MESSAGE), true);
-    }
+    const made = queue.then(() => run(name, args));
+    queue = made.catch(() => {});
+    return made;
   },
   log: (line) => process.stderr.write(`${line}\n`),
 });
 
-const stop = new AbortController();
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => stop.abort());
 process.stdout.on('error', () => stop.abort()); // the client is gone
 await serve({ input: process.stdin, write: (s) => process.stdout.write(s), protocol, signal: stop.signal });
+await queue; // the call in hand; after the end of input, every call read
+await worker?.terminate();

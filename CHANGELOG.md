@@ -13,7 +13,9 @@
   eight tools named as the library's functions. `edit` takes up to 50 changes
   and answers with what was added or changed; `read` and `history` come in
   pages. A `history` of a chunk with nothing logged says so in a `note`, with
-  the number of events in the whole document's log. No new dependency.
+  the number of events in the whole document's log. A call still working after
+  10 seconds is stopped and refused, with nothing written; one that has begun to
+  write is finished. Open documents stay open. No new dependency.
 - **`read(doc, from?, to?)`** returns the chunk ID, address and text of every
   paragraph, or of a stretch of them. It writes nothing.
 - **`edit` takes a list of edits.** All are checked before any is written, and

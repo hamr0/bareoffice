@@ -4,14 +4,15 @@
 import { describe, test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as bo from '../src/index.js';
-import { createTools, UNTRUSTED } from '../src/mcp/tools.js';
+import { createTools, FREE, WRITING, STOPPED, UNTRUSTED } from '../src/mcp/tools.js';
 import { soundTags } from '../src/docx.js';
 import { entryData, readZip } from '../src/zip.js';
-import { sandbox, tmp, miniDocx, makeZip, texts, docXml, logPath, logLines, snap, sha, T } from './helpers.js';
+import { sandbox, tmp, miniDocx, makeZip, texts, docXml, logPath, logLines, filesUnder, snap, sha, T } from './helpers.js';
 
 const SERVER = fileURLToPath(new URL('../src/mcp/server.js', import.meta.url));
 const running = new Set();
@@ -33,6 +34,24 @@ function hook(code) {
   fs.writeFileSync(f, `import fs from 'node:fs';\n${code}\n`);
   return pathToFileURL(f).href;
 }
+
+/** A preload giving the server's calls these limits (D40), in order; the last one stays. */
+const limits = (...ms) => hook(`const ms = ${JSON.stringify(ms)};
+Object.defineProperty(globalThis, 'bareofficeTestLimitMs', { get: () => (ms.length > 1 ? ms.shift() : ms[0]) });`);
+/** Code for a preload: hold the thread. */
+const HOLD = 'const hold = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);';
+/** A document that takes far longer to read than any limit here: unclosed tags make the reading quadratic (D28). 50 s on a fast machine. */
+const slowDocx = () => miniDocx(`<w:p>${'<w:tab '.repeat(40_000)}></w:p>`);
+/** Code for a preload: say when the server begins to read a slow document. */
+const READING = `const read = fs.readFileSync;
+fs.readFileSync = (f, ...a) => { if (/(slow|doc)[.]docx$/.test(String(f))) fs.writeSync(2, 'reading\\n'); return read(f, ...a); };`;
+/** A second file beside the one of `b`, in the same folder and store. */
+const beside = (b, name, buf) => { const f = path.join(path.dirname(b.file), name); fs.writeFileSync(f, buf); return f; };
+/** No lock, key lock or temp file in the store or beside the document. */
+const noLeftovers = (b) => assert.deepEqual([...filesUnder(b.home), ...fs.readdirSync(path.dirname(b.file))].filter((f) => /\.(lock|tmp)$/.test(f)), []);
+/** Wait until the server has printed `text` to stderr. */
+const said = async (s, text) => { while (!s.stderr().includes(text)) { assert.equal(s.child.exitCode, null, s.stderr()); await new Promise((r) => setTimeout(r, 5)); } };
+const posix = { skip: process.platform === 'win32' && 'Windows has no signals to catch' };
 
 /** A server on the store of `b` and a client for it. */
 function server(b, { args = ['--actor', 'hostile'], preload, env = {} } = {}) {
@@ -124,7 +143,7 @@ async function session(fn, { buf, name, open = true, changed = false, ...options
   assert.equal(await s.stop(), 0);
 }
 
-describe('mcp', { concurrency: true, timeout: 120_000 }, () => {
+describe('mcp', { concurrency: true, timeout: 180_000 }, () => {
   test('the tools are the library\'s functions, one each, and the server lists them as written', async () => {
     const names = Object.keys(bo).sort();
     assert.deepEqual(createTools({ actor: 'a' }).map((t) => t.name).sort(), names, 'a function with no tool, or the reverse');
@@ -265,7 +284,7 @@ describe('mcp', { concurrency: true, timeout: 120_000 }, () => {
     assert.deepEqual([first.paragraphs.length, first.next, first.total], [1, 2, 3]);
     assert.equal((await s.ok('read', { file, from: 2 })).paragraphs[0].text, big);
     assert.equal((await s.ok('find', { file, text: big })).length, 1);
-  }, { changed: true }));
+  }, { changed: true, preload: limits(60_000) })); // the limit is not the point, and a busy machine can take long over 1 MB
 
   test('a list of edits with one bad one writes nothing', () => session(async ({ s, b, file, ids }) => {
     const before = at(b, () => snap(file));
@@ -415,6 +434,249 @@ fs.renameSync = (a, z) => { if (z === process.env.TARGET) process.kill(process.p
     assert.equal(await s.exited, 0);
     assert.deepEqual(texts(b.file), ['new 0', 'new 1', 'new 2']);
     assert.deepEqual(verified(b), { ok: true, problems: [] });
+  });
+
+  const STOP = /^stopped after [\d.]+ seconds: nothing was written\. Try fewer edits in a call; if it is still stopped, this file is too slow to handle here$/;
+
+  test('a slow file is refused after 10 seconds, ping answers meanwhile, and nothing was made for it', async () => {
+    const b = box(slowDocx());
+    const s = await server(b, { preload: hook(READING) }).start();
+    const order = [];
+    const note = (name, p) => p.then((r) => { order.push(name); return r; });
+    const t = Date.now();
+    const slow = note('slow', s.no('open', { file: b.file }, STOP));
+    await said(s, 'reading'); // the worker is in the call
+    await Promise.all([
+      note('ping', s.send('ping')), note('list', s.send('tools/list')), note('arguments', s.no('open', { file: 7 }, /must be a string/)),
+    ]);
+    assert.match(await slow, /^stopped after 10 seconds/);
+    assert.ok(Date.now() - t >= 10_000);
+    assert.deepEqual(order, ['ping', 'list', 'arguments', 'slow']);
+    assert.equal(fs.existsSync(b.home), false, 'a stopped first open wrote something');
+    assert.equal(await s.stop(), 0);
+  });
+
+  test('calls behind a slow one keep their order, each with its whole limit, and files open before are still open', async () => {
+    const b = box();
+    const slow = beside(b, 'slow.docx', slowDocx());
+    // the queued calls have less than the slow one takes: a limit counted from queueing would stop them
+    const s = await server(b, { preload: limits(60_000, 3000, 2500) }).start();
+    const ids = await s.open(b.file);
+    const order = [];
+    const note = (name, p) => p.then((r) => { order.push(name); return r; });
+    const [a, edit, read] = await Promise.all([
+      note('slow', s.call('open', { file: slow })),
+      note('edit', s.call('edit', { file: b.file, edits: [replace(ids[1], 'after the stop.')] })),
+      note('read', s.call('read', { file: b.file })),
+      note('ping', s.send('ping')),
+    ]);
+    assert.match(a.text, STOP);
+    assert.match(a.text, /^stopped after 3 seconds/);
+    assert.equal(edit.error, false, edit.text);
+    assert.deepEqual(read.data.paragraphs.map((p) => p.text), [LINES[0], 'after the stop.', LINES[2]]);
+    assert.deepEqual(order, ['ping', 'slow', 'edit', 'read']);
+    await s.no('read', { file: slow }, /not open/);
+    assert.deepEqual(verified(b), { ok: true, problems: [] });
+    assert.equal(await s.stop(), 0);
+  });
+
+  test('a list written only in part leaves the handle as far as it got, and it is still so after a stop', async () => {
+    const b = box();
+    const slow = beside(b, 'slow.docx', slowDocx());
+    // the third line of the log cannot be appended: the second edit of the list, before anything of it is written
+    const preload = hook(`const append = fs.appendFileSync;
+let n = 0;
+fs.appendFileSync = (f, ...a) => { if (String(f).endsWith('.jsonl') && (n += 1) === 3) throw new Error('disk full'); return append(f, ...a); };
+const ms = [60000, 60000, 500, 60000];
+Object.defineProperty(globalThis, 'bareofficeTestLimitMs', { get: () => (ms.length > 1 ? ms.shift() : ms[0]) });`);
+    const s = await server(b, { preload }).start();
+    const ids = await s.open(b.file);
+    await s.no('edit', { file: b.file, edits: [replace(ids[0], 'first.'), replace(ids[1], 'second.')] }, /^1 of 2 edits were written, the rest were not: disk full$/);
+    await s.no('open', { file: slow }, STOP);
+    await s.ok('edit', { file: b.file, edits: [replace(ids[2], 'third.')] }); // the handle moved on with the first edit
+    assert.deepEqual((await s.ok('read', { file: b.file })).paragraphs.map((p) => p.text), ['first.', LINES[1], 'third.']);
+    assert.deepEqual(verified(b), { ok: true, problems: [] });
+    assert.equal(await s.stop(), 0);
+  });
+
+  test('a call that is writing when the limit passes ends with success', async () => {
+    const b = box();
+    const preload = hook(`${HOLD}
+const rename = fs.renameSync;
+fs.renameSync = (a, z) => { if (z === process.env.TARGET) hold(5000); return rename(a, z); };
+const ms = [60000, 3000, 60000];
+Object.defineProperty(globalThis, 'bareofficeTestLimitMs', { get: () => (ms.length > 1 ? ms.shift() : ms[0]) });`);
+    const s = await server(b, { preload, env: { TARGET: b.file } }).start();
+    const ids = await s.open(b.file);
+    // arguments too deep to hand to the worker: that call is answered, and must leave nothing behind that acts on the next
+    const deep = `${'['.repeat(100_000)}${']'.repeat(100_000)}`;
+    await s.raw(`{"jsonrpc":"2.0","id":"deep","method":"tools/call","params":{"name":"checkCite","arguments":{"citation":{"a":${deep}}}}}`, 'deep');
+    const t = Date.now();
+    const edit = s.ok('edit', { file: b.file, edits: [replace(ids[0], 'held.'), replace(ids[1], 'held too.')] });
+    assert.deepEqual((await s.send('ping')).result, {});
+    assert.equal((await edit).written, 2);
+    assert.ok(Date.now() - t >= 5000, 'the call was not held past its limit');
+    assert.deepEqual((await s.ok('read', { file: b.file })).paragraphs.map((p) => p.text), ['held.', 'held too.', LINES[2]]);
+    assert.deepEqual(texts(b.file), ['held.', 'held too.', LINES[2]]);
+    assert.deepEqual(verified(b), { ok: true, problems: [] });
+    noLeftovers(b);
+    assert.equal(await s.stop(), 0);
+  });
+
+  test('a new store whose key is being made when the limit passes, the input already ended: finished and whole', async () => {
+    const b = box();
+    const preload = hook(`${HOLD}
+const write = fs.writeFileSync;
+fs.writeFileSync = (f, ...a) => { write(f, ...a); if (String(f).replace(/\\\\/g, '/').endsWith('/store/key')) hold(4500); };
+globalThis.bareofficeTestLimitMs = 3000;`);
+    const s = await server(b, { preload }).start();
+    const t = Date.now();
+    const open = s.ok('open', { file: b.file });
+    const code = s.stop();
+    assert.equal((await open).paragraphs, 3);
+    assert.equal(await code, 0);
+    assert.ok(Date.now() - t >= 4500, 'the call was not held');
+    assert.deepEqual(filesUnder(b.home).filter((f) => !f.endsWith('.jsonl')), ['key', 'key.pub']);
+    assert.deepEqual(verified(b), { ok: true, problems: [] });
+    noLeftovers(b);
+  });
+
+  test('the worker writes nothing for a call the server has stopped: not the store, the key, a lock or the file', async () => {
+    const b = box();
+    const w = new Worker(new URL('../src/mcp/worker.js', import.meta.url), { workerData: { config: { actor: 'a' }, docs: new Map() }, env: { ...process.env, BAREOFFICE_HOME: b.home } });
+    const call = (name, args, state) => {
+      const flag = new Int32Array(new SharedArrayBuffer(4));
+      flag[0] = state;
+      return new Promise((done) => {
+        const onMessage = (m) => { if (!m.started) { w.off('message', onMessage); done({ ...m, flag: flag[0] }); } };
+        w.on('message', onMessage);
+        w.postMessage({ name, args, flag });
+      });
+    };
+    try {
+      const first = await call('open', { file: b.file }, STOPPED);
+      assert.deepEqual([first.answer.isError, first.flag, first.docs], [true, STOPPED, []]);
+      assert.equal(fs.existsSync(b.home), false);
+      const opened = await call('open', { file: b.file }, FREE);
+      assert.deepEqual([opened.answer.isError, opened.flag], [false, WRITING], 'the key lock and the ledger lock, one call');
+      const ids = JSON.parse(opened.answer.content[0].text).outline.map((o) => o.chunk);
+      const before = at(b, () => snap(b.file));
+      for (const [name, args] of [['open', {}], ['edit', { edits: [replace(ids[0], 'x')] }], ['cite', { chunk: ids[0], quote: 'Alpha' }]]) {
+        assert.equal((await call(name, { file: b.file, ...args }, STOPPED)).answer.isError, true, name);
+        assert.deepEqual(at(b, () => snap(b.file)), before, name);
+      }
+      assert.equal((await call('read', { file: b.file }, STOPPED)).answer.isError, false, 'a read writes nothing');
+    } finally { await w.terminate(); }
+  });
+
+  test('stops at many moments: what was answered as written is there, what was refused is not, every log verifies', async (t) => {
+    const lines = Array.from({ length: 300 }, (_, i) => `${i} some words of a paragraph.`);
+    const count = { open: [0, 0], edit: [0, 0], cite: [0, 0] }; // [done, stopped]
+    let calls = 0;
+    await Promise.all(Array.from({ length: 4 }, async (_, k) => {
+      const b = box(docx(...lines));
+      // every call its own limit, from 1 ms on; one in six is long enough for anything, so that files do get opened
+      const preload = hook(`Object.defineProperty(globalThis, 'bareofficeTestLimitMs', { get: () => (Math.random() < 1 / 6 ? 60000 : 1 + Math.floor(Math.random() ** 2 * 100)) });`);
+      const s = await server(b, { preload }).start();
+      const files = [b.file, beside(b, 'second.docx', docx(...lines))].map((file) => ({ file, ids: null, ops: [], written: [], refused: [] }));
+      for (let i = 0; i < 40; i += 1) {
+        const f = files[Math.floor(Math.random() * 2)];
+        const kind = !f.ids || Math.random() < 0.1 ? 'open' : Math.random() < 0.7 ? 'edit' : 'cite';
+        const marks = [0, 1, 2].map((n) => `mark ${k}.${i}.${n}.`);
+        const at0 = f.ids?.[Math.floor(Math.random() * f.ids.length)];
+        const r = await s.call(kind, {
+          file: f.file,
+          ...(kind === 'edit' ? { edits: marks.map((text) => ({ op: 'insertAfter', chunk: at0, text })) } : {}),
+          ...(kind === 'cite' ? { chunk: at0, quote: ' ' } : {}),
+        });
+        calls += 1;
+        assert.ok(r.died === undefined && !r.rpc, JSON.stringify(r).slice(0, 300));
+        if (r.error) assert.match(r.text, STOP);
+        count[kind][r.error ? 1 : 0] += 1;
+        if (kind === 'edit') (r.error ? f.refused : f.written).push(...marks);
+        if (!r.error) f.ops.push(...(kind === 'edit' ? marks.map(() => 'insertAfter') : [kind]));
+        if (!r.error && kind === 'open') f.ids = r.data.outline.map((o) => o.chunk);
+      }
+      assert.equal(await s.stop(), 0);
+      noLeftovers(b);
+      for (const f of files) {
+        const here = { ...b, file: f.file };
+        const logged = at(here, () => fs.existsSync(logPath(f.file)));
+        assert.equal(logged, f.ops.length > 0, 'a ledger for a file never opened, or none for one that was');
+        if (logged) {
+          assert.deepEqual(verified(here), { ok: true, problems: [] });
+          assert.deepEqual(at(here, () => logLines(f.file)).map((l) => l.op), f.ops);
+        }
+        const now = new Set(texts(f.file));
+        const ledger = logged ? at(here, () => fs.readFileSync(logPath(f.file), 'utf8')) : '';
+        for (const m of f.written) assert.ok(now.has(m) && ledger.includes(m), `written, not there: ${m}`);
+        for (const m of f.refused) assert.ok(!now.has(m) && !ledger.includes(m), `refused, yet there: ${m}`);
+        assert.equal(now.size, lines.length + f.written.length);
+      }
+    }));
+    t.diagnostic(`${calls} calls, [done, stopped]: ${JSON.stringify(count)}`);
+    assert.ok(calls >= 100);
+    for (const [kind, [done, stopped]] of Object.entries(count)) assert.ok(done && stopped, `${kind}: ${done} done, ${stopped} stopped`);
+  });
+
+  test('a worker that dies: -32603, a new one with the same handles; one that died writing leaves a handle to open again', async () => {
+    const b = box();
+    const other = beside(b, 'other.docx', docx(...LINES));
+    const oom = beside(b, 'oom.docx', docx(...LINES));
+    // in the worker only: one that runs out of memory, one that ends in the middle of a write; and printing, which is not protocol
+    const preload = hook(`import { isMainThread } from 'node:worker_threads';
+if (!isMainThread) {
+  console.log('printed by a worker');
+  process.stdout.write('written by a worker\\n');
+  const read = fs.readFileSync;
+  fs.readFileSync = (f, ...a) => { if (String(f).endsWith('oom.docx')) for (const all = [];;) all.push(new Array(10000).fill(1)); return read(f, ...a); };
+  const rename = fs.renameSync;
+  fs.renameSync = (a, z) => { rename(a, z); if (z === process.env.TARGET) process.exit(7); };
+}`);
+    // a small heap, the workers' too, so that running out of it is quick
+    const s = await server(b, { preload, env: { TARGET: b.file, NODE_OPTIONS: '--max-old-space-size=64' } }).start();
+    const ids = await s.open(b.file);
+    const theirs = await s.open(other);
+    const r = await s.call('open', { file: oom });
+    assert.deepEqual([r.rpc, r.text], [-32603, 'internal error']);
+    await s.ok('edit', { file: other, edits: [replace(theirs[0], 'still open.')] });
+    const q = await s.call('edit', { file: b.file, edits: [replace(ids[0], 'written, then dead.')] });
+    assert.deepEqual([q.rpc, q.text], [-32603, 'internal error']);
+    await s.ok('edit', { file: other, edits: [replace(theirs[1], 'still open too.')] });
+    await s.no('edit', { file: b.file, edits: [replace(ids[1], 'x')] }, /^file changed since open: open it again$/);
+    await s.open(b.file);
+    assert.deepEqual(await s.ok('verify', { file: b.file }), { ok: true, problems: [] });
+    noLeftovers(b);
+    assert.equal(await s.stop(), 0);
+    assert.match(s.stderr(), /ERR_WORKER_OUT_OF_MEMORY/);
+    assert.match(s.stderr(), /printed by a worker\n/);
+    assert.match(s.stderr(), /written by a worker\n/);
+  });
+
+  test('the input ends during a slow call: it and the calls behind it are answered, then the server ends', async () => {
+    const b = box();
+    const slow = beside(b, 'slow.docx', slowDocx());
+    const s = await server(b, { preload: limits(2000, 60_000) }).start();
+    const first = s.no('open', { file: slow }, STOP);
+    const second = s.ok('open', { file: b.file });
+    const code = s.stop();
+    await first;
+    assert.equal((await second).paragraphs, 3);
+    assert.equal(await code, 0);
+  });
+
+  test('SIGTERM during a slow call: it is answered at the limit, a queued one is not run, then the server ends', posix, async () => {
+    const b = box();
+    const slow = beside(b, 'slow.docx', slowDocx());
+    // long enough for the signal to arrive before the limit does, on a busy machine too
+    const s = await server(b, { preload: hook(`${READING}\nglobalThis.bareofficeTestLimitMs = 8000;`) }).start();
+    const first = s.no('open', { file: slow }, STOP);
+    const second = s.no('open', { file: b.file }, /^not run: the server is stopping\. Nothing was written$/);
+    await said(s, 'reading');
+    s.child.kill('SIGTERM');
+    await Promise.all([first, second]);
+    assert.equal(await s.exited, 0);
+    assert.equal(fs.existsSync(b.home), false);
   });
 
   test('another program writes the file right after the edit: the edit is still reported as written', async () => {
