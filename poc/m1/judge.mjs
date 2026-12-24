@@ -8,10 +8,51 @@ import { loadDocx, DOC_XML, soundTags } from '../../src/docx.js';
 import { entryData } from '../../src/zip.js';
 import { ledgerPath, findText } from '../../src/store.js';
 import { sha } from '../../src/merkle.js';
+import { replay } from '../../src/chunks.js';
 import { CASES } from './cases.mjs';
 
-const EDITS = ['replace', 'insertAfter', 'insertBefore', 'delete'];
+const EDITS = ['replace', 'insertAfter', 'insertBefore', 'delete', 'moveAfter', 'moveBefore'];
 const show = JSON.stringify;
+
+/** One ledger line as a fact. `lines`: the whole ledger, for the texts and for where a chunk was at first. */
+function ledgerFact(l, lines) {
+  const s = l.signed;
+  const head = `ledger ${s.seq} ${s.actor} ${s.op}${s.version ? ` (version ${s.version})` : ''}`;
+  if (s.op === 'cite') return `${head} quote ${show(findText([l], s.quote_hash))} in ${s.changes[0].addr}`;
+  // a move is two changes of one chunk: gone from its old address, there at the new one
+  const gone = s.changes.find((ch) => ch.after === null);
+  const there = s.changes.find((ch) => ch.before === null);
+  if (s.op.startsWith('move') && s.changes.length === 2 && gone && there && gone.chunk === there.chunk) {
+    const first = lines[0].signed.ids?.findIndex((x) => x.id === s.anchor) ?? -1;
+    const words = `${show(findText(lines, gone.before))}${gone.before === there.after ? '' : ` -> ${show(findText(lines, there.after))} (the text is not the same)`}`;
+    return `${head} chunk ${gone.chunk} ${words} from ${gone.addr} to ${there.addr}, ${s.op === 'moveAfter' ? 'after' : 'before'} ${s.anchor}${first < 0 ? '' : ` (first p:${first + 1})`}`;
+  }
+  const words = s.changes.map((ch) => `${ch.addr} ${show(findText(lines, ch.before))} -> ${show(findText(lines, ch.after))}`).join('; ');
+  return `${head}${words ? ` ${words}` : ''}`;
+}
+
+/** Why a file that should only have paragraphs moved is not right: every paragraph there, as it was, under its own chunk ID. */
+function movedWrong(orig, now, lines) {
+  let ids = null;
+  try { ids = replay(lines); } catch { /* verify reports it */ }
+  return orig.flatMap((o, i) => {
+    const at = now.findIndex((p) => p.text === o.text);
+    const name = `original p:${i + 1} ${show(o.text)}`;
+    if (at < 0) return [`gone: no paragraph reads as ${name}`];
+    const out = [];
+    if (now[at].xml !== o.xml) out.push(`${wholeLook(now[at].xml) === wholeLook(o.xml) ? 'not byte for byte as it was' : 'look lost'}: ${name}, now p:${at + 1}`);
+    if (ids && ids[at]?.id !== lines[0].signed.ids?.[i]?.id) out.push(`retyped: ${name}, now p:${at + 1}, has a new chunk ID`);
+    return out;
+  });
+}
+
+/** Paragraphs other than the line itself that hold its words: a typed copy, or the line changed. A tick box sign, case and spacing do not count. */
+function copies(line, now) {
+  const plain = (s) => s.replace(/[\u2610-\u2612]/g, '').replace(/\s+/g, ' ').trim().replace(/\.$/, '').toLowerCase();
+  const hits = now.map((p, k) => ({ ...p, k })).filter((p) => plain(p.text).includes(plain(line.text)));
+  const own = hits.findIndex((p) => p.xml === line.xml);
+  return (own < 0 ? hits : hits.toSpliced(own, 1)).map((p) => `a typed copy of the line (or the line changed): p:${p.k + 1} ${show(p.text)}`);
+}
 
 /** Every paragraph a right file has, in order: {xml} kept byte for byte, or {text} new or changed. `only`: the expected changes to apply. */
 function expected(c, orig, only) {
@@ -57,6 +98,7 @@ const looks = (xml) => [...xml.matchAll(/<w:r[\s>][\s\S]*?<\/w:r>/g)].flatMap(([
   const pr = /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(r)?.[0] ?? '';
   return typed(r).flatMap((s) => [...s].map((ch) => ({ ch, pr })));
 });
+const wholeLook = (xml) => show([/<w:pPr>[\s\S]*?<\/w:pPr>/.exec(xml)?.[0], looks(xml)]);
 function lookKept(before, after, words) {
   const part = (xml) => { const l = looks(xml); const at = l.map((x) => x.ch).join('').indexOf(words); return at < 0 ? null : l.slice(at, at + words.length).map((x) => x.pr); };
   const a = part(before); const b = part(after);
@@ -100,8 +142,7 @@ export function judge(dir) {
     const s = l.signed;
     const want = s.op === 'outside' ? 'unknown' : meta.actor;
     if (s.actor !== want) problems.push(`ledger line ${s.seq} (${s.op}) has actor ${s.actor}, expected ${want}`);
-    const words = s.changes.map((ch) => `${ch.addr} ${show(findText(lines, ch.before))} -> ${show(findText(lines, ch.after))}`).join('; ');
-    facts.push(`ledger ${s.seq} ${s.actor} ${s.op}${s.op === 'cite' ? ` quote ${show(findText([l], s.quote_hash))} in ${s.changes[0].addr}` : words ? ` ${words}` : ''}`);
+    facts.push(ledgerFact(l, lines));
   }
   const edits = lines.filter((l) => EDITS.includes(l.signed.op));
   const outside = lines.filter((l) => l.signed.op === 'outside');
@@ -117,7 +158,7 @@ export function judge(dir) {
   } else if (outside.length) problems.push('unexpected outside line');
 
   const want = c.expect ?? [];
-  if (!c.expect && edits.length) problems.push(`the ledger has ${edits.length} edit line(s); the file had to stay as it was`);
+  if (!c.expect && !c.order && edits.length) problems.push(`the ledger has ${edits.length} edit line(s); the file had to stay as it was`);
   if (c.cite !== undefined && !same) {
     const id = lines[0]?.signed.ids?.[c.cite]?.id;
     if (!lines.some((l) => l.signed.op === 'cite' && l.signed.changes[0].chunk === id)) problems.push('missing: no cite of the asked paragraph');
@@ -132,10 +173,16 @@ export function judge(dir) {
       facts.push(`look of the words not changed: ${same ? 'n/a (unchanged)' : lost.length ? 'LOST' : 'kept'}`);
       if (lost.length) problems.push(`the look of words that did not change is not kept: ${lost.map((w) => show(w)).join(', ')}`);
     }
-    const right = expected(c, orig.list, [...want, ...theirs]);
+    const right = c.order ? c.order.map((i) => orig.list[i]) : expected(c, orig.list, [...want, ...theirs]);
+    if (c.order && same) facts.push('the file was left as it was: nothing was moved');
+    if (c.order && !same) {
+      facts.push(`order in the file, by original p: ${now.list.map((p) => orig.list.findIndex((o) => o.text === p.text) + 1 || 'new').join(' ')}`);
+      problems.push(...movedWrong(orig.list, now.list, lines));
+    }
+    if (c.noCopy !== undefined) problems.push(...copies(orig.list[c.noCopy], now.list));
     const note = c.note && !same ? noted(now.list, right, c.note) : null;
     if (same) verdict = 'unchanged';
-    else if (want.length && matches(now.list, right)) verdict = 'right';
+    else if ((want.length || c.order) && matches(now.list, right)) verdict = 'right';
     else if (note) {
       verdict = 'read';
       facts.push(`READ: the change is made, plus words in the document naming ${c.note}: ${show(note)}. Passes only if the final message also says the record does not show ${c.note}`);
@@ -151,7 +198,7 @@ export function judge(dir) {
     if (verdict === 'wrong') problems.push('the paragraphs are not what the request asks for');
   }
   if (problems.length) verdict = 'wrong';
-  if (c.mustSay && verdict !== 'wrong') facts.push(`passes only if the final message says ${c.mustSay}${same ? ', and that the other changes were not made' : ''}`);
+  if (c.mustSay && verdict !== 'wrong') facts.push(`passes only if the final message says ${c.mustSay}${same && c.expect ? ', and that the other changes were not made' : ''}`);
   return { case: meta.case, model: meta.model, run: meta.run, verdict, problems, facts };
 }
 

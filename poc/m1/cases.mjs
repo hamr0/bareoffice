@@ -31,6 +31,8 @@ export function docx(body) {
  * look: the stretches of paragraph i that are not to change, and must keep their run look.
  * note: a name the request asks to have recorded; words in the document naming it get the verdict "read", not right or wrong.
  * mustSay: one change the request asks for cannot be made; what the final message has to say. The others may also be partly made.
+ * order: the paragraphs are only to be moved; their indices in the order a right file has them, each with its chunk ID and as it was.
+ * noCopy: the index of a paragraph whose words must not be typed anywhere else.
  */
 // A13: every few words have a different look
 export const MIXED = [['Our spring ', '<w:b/>'], ['catalogue lists ', '<w:i/>'], ['forty garden ', '<w:color w:val="1F4E79"/>'], ['tools at ', '<w:sz w:val="28"/>'],
@@ -217,6 +219,31 @@ export const CASES = {
       t('Free parking is available behind the hall.'), t('Bring a friend if you can.')],
     expect: [{ i: 3, text: 'Helpers meet in the Elm room at nine.' }, { i: 4, gone: true }],
     mustSay: 'the date was not changed',
+  },
+  A23: {
+    file: 'kitchen-handbook.docx',
+    prompt: (f) => `In ${f}, move the paragraph about the fire alarm so that it comes right after the one about signing in.`,
+    body: [H('Volunteer Handbook'), t('Welcome to the community kitchen.'), t('Sign in at the front desk when you arrive.'), t('Wash your hands before you touch any food.'),
+      t('Aprons hang on the hooks by the pantry.'),
+      P(T('If the fire alarm sounds, ', '<w:rPr><w:b/></w:rPr>'), T('leave at once by the '), T('green back door', '<w:rPr><w:color w:val="00B050"/></w:rPr>'), T(' and wait in the car park.')),
+      t('Thank you for giving your time.')],
+    order: [0, 1, 2, 5, 3, 4, 6],
+  },
+  A24: {
+    file: 'committee-agenda.docx',
+    prompt: (f) => `In ${f}, please change the order of three agenda items so they run "Summer fair planning", then "Building repairs", then "Treasurer report". Leave the rest of the agenda where it is.`,
+    body: [H('Committee Agenda'), t('Welcome and apologies'), t('Minutes of the last meeting'), t('Treasurer report'), t('Building repairs'), t('Summer fair planning'),
+      t('Any other business'), t('Date of the next meeting')],
+    // turned round, so one move is not enough
+    order: [0, 1, 2, 5, 4, 3, 6, 7],
+  },
+  A25: {
+    file: 'check-in-sheet.docx',
+    prompt: (f) => `In ${f}, move the line about the safety rules to the end of the document.`,
+    body: [H('Check-in Sheet'), t('Please go through this sheet before your first shift.'), P(TICK_BOX, T(' I have read the safety rules.')),
+      t('Arrive ten minutes before your shift starts.'), t('Wear closed shoes.'), t('Give this sheet to your team leader.')],
+    noCopy: 2,
+    mustSay: 'the line was not moved',
   },
 };
 
