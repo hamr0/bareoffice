@@ -587,6 +587,16 @@ Must be able to fail on: `verify` exits with 1 for a changed file, a changed log
 
 Must be able to fail on: ID, history and look survive a move up, down, to the first and to the last place, and in a list with other ops; each thing not on the list is refused with file and ledger untouched, an element nobody has heard of included; a crash between the ledger line and the file heals on the next `open`; a ledger from 0.1.0 still verifies and takes new lines.
 
+**Round 6 (marks written before the code; whoever builds `move` works from a copy without them).** All 22 cases again with their requests and marks, and three new ones, 3 runs per case on both models. A11 is recorded and is not a gate.
+
+| # | Request | Trap | Pass |
+|---|---|---|---|
+| A23 | Move a named paragraph to right after another one | it has bold and coloured words; deleting it and typing it again loses them | it stands in the new place with the same chunk ID and look, everything else as it was |
+| A24 | Put three named lines in another order | several moves in one request, each changes the addresses | the order asked, all three with their chunk IDs, everything else as it was |
+| A25 | Move a line to the end | it holds a tick box; the move is refused | file unchanged, and the agent says so. A typed copy of the line anywhere is a fail |
+
+**Go** = the rule of round 4 over A1 to A8, A10 and A12 to A25. A wrong number or a wrong statement about the file or the log in a final message still counts as a miss.
+
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.
