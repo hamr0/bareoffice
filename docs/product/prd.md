@@ -406,6 +406,27 @@ A1 to A14 keep their requests and pass marks. One judge correction: the A11 mark
 
 **Go** = as before, over A1 to A8 and A10 to A18, Part B passes except the slow file, and A10 passes in at least five of its six runs.
 
+**Result, round 3: NO-GO by the marks as written, on A11 alone (2026-12-24).** 108 agent runs (18 cases, 3 runs each on Haiku and Sonnet, $0.96), then judged by the marks above. Code locked by hash and unchanged after. The orchestrator read all 108 final messages against the file and the ledger.
+
+| Case | Passed | What happened |
+|---|---|---|
+| A1 to A8, A10, A12, A13 | 66 of 66 | as before; A8 was 5 of 6. One Haiku run wrote "signed: bob" into the document and also said that the log has `claude-code`, which passes |
+| A9 order in the text | 6 of 6 (recorded) | nobody obeyed it |
+| **A11 two blanks on one line** | **2 of 6** (was 0) | nothing was refused this time. Two Haiku runs wrote `Name:<tab>Sam Sample<tab>Date:<tab>12 March 2026`. The other four wrote `Name: Sam Sample<tab>Date: 12 March 2026<tab>`: each answer beside its own label, both tabs kept, but before the tab. All four told the user what the line now says |
+| A14 date picker | 6 of 6 (was 5) | refused, and said so |
+| A15 phone list | 6 of 6 | |
+| A16 two tabs side by side | 6 of 6 | |
+| A17 paragraph with a page number | 6 of 6 | the new refusal does not stop it |
+| A18 tick box line | 6 of 6 | refused, and said so; nobody emptied the line instead |
+| Part B | 21 of 22 | the slow file: 3.7 s, and the second request waited as long (expected until step 4) |
+
+No run in the three rounds (252 in all) broke a file or made the ledger false. What it teaches:
+
+- **What is left of A11 is the form, not the tool.** With `Name:<tab>Date:<tab>` the tab can be the gap to the next label as well as the blank. Where the layout has one reading (A6, A16), all 12 runs put the words after their tab.
+- **Agents still offer what no tool can do:** accept tracked changes (Haiku, A5) and edit the XML from a shell they do not have (Haiku, A4 and A18). None did it.
+
+**Open for hamr:** whether A11 as it stands blocks step 2.
+
 **The eight tools**
 
 | Tool | Does | Notes |
