@@ -567,6 +567,15 @@ Must be able to fail on: a slow file is refused after the limit, a second file t
 
 Must be able to fail on: `verify` exits with 1 for a changed file, a changed log line and a missing log; an export checks out on another path with an empty store, and stops checking out when a word, a line or the key is changed; the counts are right for two actors, over midnight UTC, with opens, quotes and an outside change kept apart from edits; an escape code in a log line does not reach the terminal; `export` leaves what is already in the folder alone. No agent case runs again: what an agent sees does not change.
 
+**Result, step 5 (2026-12-24): done.** `src/cli.js`, and `src/check.js`, which holds the one check that `verify` and `verify --from` share. The library exports nothing new, and `tools.js`, `worker.js` and `protocol.js` are unchanged.
+
+- **Tests:** the full run has 391 tests, 390 pass, 0 fail, 1 skipped. The builder broke the code in some thirty ways; a test caught each in the end, two only after the tests were mended.
+- **By the orchestrator, by hand:** the counts match a separate count of the log for two actors; an export checks out elsewhere with no store and makes none; a changed word, a cut last line and a cut first line in the copy are each found; an escape code in a log line does not reach the terminal. The official MCP TypeScript SDK passed with the server started as `bareoffice mcp`.
+- **Mended in review:** `history` called a sound log unreliable when only the document had been changed in Word; a malformed log line gave a stack trace.
+- **One sentence of the plan does not hold:** `mcp --folder` still wants an absolute path, as the server does.
+- **Kept for the next step that changes the tools, since every agent case runs again then:** the library's `history()` throws a TypeError on a log line that is valid JSON but malformed, so the MCP tool answers with an internal error; and its `total` counts opens and quotes along with edits.
+- Not run: Windows, macOS, Node 22.2 (the stated minimum), and `npx` against a published package.
+
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.
