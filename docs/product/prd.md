@@ -77,6 +77,7 @@ Neither one leaves a trail you can trust. You can't tell **which cell or paragra
 | D41 | **What the CLI prints and hands over.** `history` ends with counts per day and actor, edits apart from opens, quotes and outside changes. `export` hands over the ledger and `key.pub`; `verify --from <folder>` checks a file against them. (Counts: hamr, 2026-12-24; the `--from` name and the exit codes are the orchestrator's pick, hamr can change them) |
 | D42 | **`move` takes plain paragraphs only, by a list of what is allowed.** Both the paragraph and the one it goes next to stand directly in the document body, and everything inside the paragraph is on a short list: typed text and its look, tabs, line breaks, non-breaking hyphens, links, and bookmarks that begin and end in it. All else is refused with "move it in Word": tables, tick boxes and other form pieces, fields, pictures, footnotes, comments, text boxes, section breaks, and whatever we do not know. Why: a list of what is refused never ends (D32, D34). **Finish line:** a Word construct that is refused is not a fault, and the list grows only when a real document needs it (hamr's call); a finding blocks only if a move breaks a file, loses or changes words or look, or makes the log false. Not promised: a paragraph that a person moves in Word is logged as an outside change, not as a move. (hamr asked for the line, 2026-12-24; the list is the orchestrator's) |
 | D43 | **Every `open` line carries the version of bareoffice that wrote it** (`version`, signed). Why: when a later version reads paragraphs in another way, an old log looks wrong and nothing says why (limit 7). It is recorded and shown, nothing else is built on it. Ledgers without it stay valid. (hamr, 2026-12-24) |
+| D44 | **Agent edits become Word tracked changes when the document has Track Changes switched on.** The document's own switch (`w:trackRevisions` in `word/settings.xml`) decides: no option at start-up, none for the agent, and no tool changes the switch. Switched on: the edit is made, as marks with the agent as author, and the answer warns that it waits for a person to accept or reject it in Word. Switched off: as today. Why: it is how Word treats a person's edits, and there is nothing to set up. Replaces "an option, off by default" of 2026-12-23. (hamr, 2026-12-24) |
 | D19 | **The history follows a moved or renamed doc.** bareoffice finds the log whose last `file_after` matches the file's hash. (Claude's pick, not objected to; flip if wanted) |
 
 ---
@@ -623,6 +624,33 @@ In A23 and A24 a file left alone is a miss, also when the agent says so: both ca
 - **Speed:** 50 edits in one call on 3000 paragraphs take 4 to 5 s on a calm machine; the builder saw 19 to 30 s on a very busy one, which is over the limit of 10 s.
 - Not run: Word, LibreOffice, Windows, macOS, and the official MCP SDK against the changed tools.
 - **hamr accepted the two misses, A8 and A25 (2026-12-24): step 6 is a go.** The marks are not rewritten and the misses stay recorded as misses. They are known limits 9 and 10 (§4) and are in the fix ledger, for later.
+
+**Step 7 plan (written before the code, 2026-12-24; not approved yet).** Agent edits as Word tracked changes, by D44.
+
+**Problem.** Someone who switched on Track Changes expects to see every change. Today bareoffice ignores the switch: its words look like any other text, and only the ledger shows them.
+
+**What a person sees in Word**
+
+| Op | With the switch on | Accept | Reject |
+|---|---|---|---|
+| `replace` | only the changed words are marked: the old ones struck out, the new ones added | new words | old words, with their look |
+| `insertAfter`, `insertBefore` | the whole new paragraph is marked as added | it stays | it is gone |
+| `delete` | the whole paragraph is struck out | it is gone | it is back, with its look |
+| `moveAfter`, `moveBefore` | refused in this step: "Track Changes is on: move it in Word" | | |
+
+- **The warning.** `open` says that Track Changes is on and that edits will wait for approval; `edit` makes the change and says that it now waits for a person in Word. The agent is to pass that on. The library's `Doc` carries the same fact.
+- **A paragraph with an open mark waits.** No edit on it until the mark is accepted or rejected; the refusal says so. All other paragraphs stay open.
+- **Other people's marks block every edit, as today (D33).** Ours are told apart by the author name in the mark, `<actor> (bareoffice)`. Someone could type that name; all it gets them is that the other paragraphs stay open, as a marked paragraph waits whoever made the mark.
+- **The ledger keeps its shape.** A chunk reads as if the marks were accepted, which is what the reader does today for changed and added words (tried on hand-built XML). A struck-out paragraph is still in the file and reads as empty, so its `delete` line says "these words, now none" for the same chunk ID, not "gone".
+- **When a person accepts or rejects,** the next `open` logs it like any change made in Word: an `outside` line by `unknown`. After an accepted `replace` or insert no words change, so the line lists none; after a reject it shows the old words coming back. The ledger does not say "accepted" or "rejected".
+
+**POC first (go/no-go), on the riskiest assumption:** that Word gives back exactly the old document on Reject All and exactly the asked one on Accept All. One file with a `replace` in a paragraph of mixed look, two changes in one paragraph, a line with tabs, an insert, a delete, and an insert next to a delete. hamr opens it in Word, saves one copy after Accept All and one after Reject All; a script compares words and look with the original and with the same edits made without marks. **No-go** if a word or its look differs, or Word warns when opening.
+
+Must be able to fail on: with the switch off the bytes are the same as before this step; `<w:trackRevisions w:val="false"/>` counts as off; two edits in a row on different paragraphs both work; a second edit on a marked paragraph is refused with file and ledger untouched; another person's mark still refuses everything; `verify` is ok after each op, and after accept and after reject once the file is opened again.
+
+**Agent cases:** new ones, committed with their marks before the code. The tool changes, so all cases run again once: about $1.80, to be approved then.
+
+**Out of scope:** editing on top of an open mark, tracked moves, accepting or rejecting from bareoffice, comments, switching Track Changes on or off, marks for changes in look only.
 
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
