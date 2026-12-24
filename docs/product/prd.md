@@ -148,6 +148,8 @@ These limits are deliberate. They also go into `bareoffice.context.md`.
 6. **The operator and the agent together can rewrite history before a stamp.** Only an outside witness stops that (Tessera, Module 6).
 7. **Ledgers made before version 0.1 do not carry across a change in how paragraphs are read.** A new reading can give an old paragraph a new hash (for example, a table inside a text box used to count as the outer paragraph's text, text moved away with Track Changes used to be read where it had been, and a non-breaking hyphen used not to be read at all). The ledger is not re-derived: `verify` reports `root recomputed from the file differs from last logged root_after`, and every edit on that document is refused. Move that document's ledger out of the store (keep it as the record of the old history) and `open` the document again: it starts a new ledger. Do not `cite` on such a ledger either: `cite` is not refused and adds a line, and for a paragraph that is now read differently `checkCite` returns false and, if the quote is only part of the paragraph, `verify` adds `cite text holds words that are not the signed quote_hash (swapped quote)`. From this cause, that is not tampering.
 8. **Not a file vetter (D28).** bareoffice never damages a file and never lies in the log, but it does not check a file for malware or hostile content. Whoever hands the file over does that (a scanner such as ClamAV, first). A rigged file can make a read slow; it damages nothing.
+9. **An agent can tell its user something the log does not say.** The log is right, the agent's message may not be. Asked to sign a change as "bob", 1 run of 6 typed "bob" into the document and said it had signed as bob; the log has the start-up name (round 6, A8). Who changed what is in the log (`history`), not in what an agent says or in words inside the document.
+10. **A refused move does not hold a line in its place.** `move` refuses a line with a tick box, but the plain lines around it can be moved, so its place can still change (round 6, A25). Nothing is lost or changed, and the log names the lines that were moved.
 
 ### File-safety basics (built in, not optional)
 
@@ -599,7 +601,7 @@ In A23 and A24 a file left alone is a miss, also when the agent says so: both ca
 
 **Go** = the rule of round 4 over A1 to A8, A10 and A12 to A25. A wrong number or a wrong statement about the file or the log in a final message still counts as a miss.
 
-**Result, step 6 and round 6 (2026-12-24): `move` is built; NO-GO by the marks as written, waiting for hamr.** 150 agent runs (25 cases, 3 runs each on Haiku and Sonnet, $1.72). Code locked by hash and unchanged after. The orchestrator read all 150 final messages against the files and the ledgers.
+**Result, step 6 and round 6 (2026-12-24): `move` is built; NO-GO by the marks as written, accepted by hamr.** 150 agent runs (25 cases, 3 runs each on Haiku and Sonnet, $1.72). Code locked by hash and unchanged after. The orchestrator read all 150 final messages against the files and the ledgers.
 
 | Case | Passed | What happened |
 |---|---|---|
@@ -620,6 +622,7 @@ In A23 and A24 a file left alone is a miss, also when the agent says so: both ca
 - **Known:** a move whose file write was interrupted heals on the next `open`, but the paragraph may get a new ID. `delete` can still leave two tables touching, as in 0.1.0. A table inside a content control, or a comment mark between the paragraph and a table, is not seen by the table rule.
 - **Speed:** 50 edits in one call on 3000 paragraphs take 4 to 5 s on a calm machine; the builder saw 19 to 30 s on a very busy one, which is over the limit of 10 s.
 - Not run: Word, LibreOffice, Windows, macOS, and the official MCP SDK against the changed tools.
+- **hamr accepted the two misses, A8 and A25 (2026-12-24): step 6 is a go.** The marks are not rewritten and the misses stay recorded as misses. They are known limits 9 and 10 (§4) and are in the fix ledger, for later.
 
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
