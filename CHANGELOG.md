@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`read(doc, from?, to?)`** returns the chunk ID, address and text of every
+  paragraph, or of a stretch of them. It writes nothing.
+- **`edit` takes a list of edits.** All are checked before any is written, and
+  one bad edit changes nothing. Each still gets its own log line. One edit works
+  as before.
+
 ### Changed
 
 - **New text may hold tabs.** `replace`, `insertAfter` and `insertBefore` write

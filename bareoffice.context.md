@@ -6,7 +6,7 @@ bareoffice is a small headless library for an agent to read and edit a Word docu
 
 ## What bareoffice is and is not
 
-- It is a reader, an in-place editor, a quote prover and a trail: `open`, `find`, `edit`, `cite`, `checkCite`, `verify`, `history`.
+- It is a reader, an in-place editor, a quote prover and a trail: `open`, `read`, `find`, `edit`, `cite`, `checkCite`, `verify`, `history`.
 - It is not an office suite: no formatting tools, no rendering, no xlsx/csv/pptx yet. Edits change the text of a paragraph in place; the rest of the file stays byte-identical.
 - It is tamper-evident, not tamper-proof, and not proof against prompt injection (see Threat model).
 
@@ -36,8 +36,9 @@ verify('/home/me/work/report.docx');             // { ok: true, problems: [] }
 The full list, with when to use each, signature, how it fails and an example, is `primitives.json` (generated from the JSDoc in `src/index.js`; `npm run build:primitives`).
 
 - `open(file, { actor })` -> `Doc`. Assigns chunk IDs on first sight, logs an `outside` line if the file changed behind bareoffice's back, then logs `open`.
+- `read(doc, from?, to?)` -> `[{ chunk, addr, text }]`. The paragraphs `from` to `to`, counted from 1 like `p:N`, both inclusive; all of them by default. `to` past the end stops at the end, `from` past the end gives `[]`; a `from` or `to` that is not a whole number of at least 1, or `to` before `from`, is refused. Like `find`: refused when the file changed since `open`, writes nothing, not a ledger line.
 - `find(doc, text)` -> `[{ chunk, addr, at }]`. Chunks whose text contains `text` (exact, case-sensitive); `at` is the first match's offset in the chunk. Read only: not a ledger line, since `open` already logged the read and `cite` logs what is quoted.
-- `edit(doc, op, { actor })`. `op` is `replace`, `insertAfter`, `insertBefore` (each with `chunk`, `text`) or `delete` (`chunk`). Logged before the file is written; an insert line also signs `anchor`, the chunk you pointed at.
+- `edit(doc, ops, { actor })`. `ops` is one op or a list of them. An op is `replace`, `insertAfter`, `insertBefore` (each with `chunk`, `text`) or `delete` (`chunk`). Each is logged before the file is written, one ledger line per op; an insert line also signs `anchor`, the chunk you pointed at. A list is applied in order, each op seeing the result of the ones before, and all are checked before anything is written: one bad op changes nothing, and the message names it (`edit 3 of 5: ...`).
 - `cite(doc, chunk, quote, { actor })` -> `{ doc_root, chunk, chunk_hash, index, size, proof, text, quote }`. Refuses a quote that is not word for word inside the chunk. The ledger line keeps the quote in its `text` part.
 - `checkCite(citation)` -> boolean. Offline and never throws: the quote is inside `text`, `text` hashes to `chunk_hash`, and `proof` leads to `doc_root`. It proves the quote is in a document whose root is `doc_root`; comparing that root with one you trust (the one on a ledger line) is your job.
 - `verify(file)` -> `{ ok, problems, redacted? }`. Replays the ledger: chain, signatures, roots, and that the file on disk matches (a mismatch reads "changed outside bareoffice", which can also mean an interrupted write: the next `open` logs the file as it now stands as an `outside` line by `unknown`, so the interrupted edit does not land). Does not throw on a damaged document; it throws `ledger is busy` if another process holds the write lock for over 2 s. Writes nothing.
@@ -61,6 +62,8 @@ One ledger per document. Each line has a `signed` part (seq, prev hash, time, ac
 
 ## Gotchas
 
+- A list of edits is all-or-nothing for refusals, not for failures while writing. If another program changes the file, a write fails or the process dies part way, the first edits stay written (the error says how many) and the ledger is at most one line ahead of the file: `open` again.
+- In one list, two `insertAfter` on the same chunk land in reverse order (each goes right after that chunk), and an op cannot point at a paragraph inserted earlier in the same list: its ID is not known yet.
 - Only the body (`word/document.xml`) is read: headers, footers, footnotes, endnotes and comments are not, so `find` never sees them, and an outside change to one logs an `outside` line that lists no changed paragraph.
 - A handle goes stale: after any outside change (or `file changed since open`), call `open` again.
 - `find` and `cite` read the file; a quote must match exactly, including case and spacing.

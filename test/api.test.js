@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as bo from '../src/index.js';
 import { paragraphs, replaceText } from '../src/docx.js';
-import { A, sha, sandbox, fixture, refused, docXml, logPath, rawLines, filesUnder, miniDocx, bodyXml, texts } from './helpers.js';
+import { A, sha, sandbox, fixture, refused, snap, docXml, logPath, rawLines, filesUnder, miniDocx, bodyXml, texts } from './helpers.js';
 
 test('actor: required, a non-empty string, and never "unknown" (that name is reserved for outside lines)', () => {
   const { file } = sandbox(fixture('fixture'));
@@ -449,4 +449,133 @@ test('D30: a stray or unclosed mc tag does not mark or break its paragraph or a 
     const doc = bo.open(file, A);
     refused(file, () => bo.edit(doc, { op: 'replace', chunk: doc.ids[1].id, text: 'c' }, A), /already has broken tags/);
   }
+});
+
+// ---- read
+const three = `${para('alpha')}<w:p><w:r><w:t>Name:</w:t><w:tab/><w:t>Ann</w:t></w:r></w:p>${para('gamma')}`;
+
+test('read: all or from..to (counted from 1, both inclusive), with chunk ID and address; it writes nothing', () => {
+  const { file } = sandbox(miniDocx(three));
+  const doc = bo.open(file, A);
+  const all = doc.ids.map((x, k) => ({ chunk: x.id, addr: `p:${k + 1}`, text: ['alpha', 'Name:\tAnn', 'gamma'][k] }));
+  const before = snap(file);
+  assert.deepEqual(bo.read(doc), all);
+  assert.deepEqual(bo.read(doc, 2), all.slice(1));
+  assert.deepEqual(bo.read(doc, 2, 2), all.slice(1, 2));
+  assert.deepEqual(bo.read(doc, 1, 2), all.slice(0, 2));
+  assert.deepEqual(bo.read(doc, undefined, 1), all.slice(0, 1));
+  assert.deepEqual(bo.read(doc, 2, 99), all.slice(1), 'to past the end stops at the end');
+  assert.deepEqual(bo.read(doc, 4), []);
+  assert.deepEqual(bo.read(doc, 9, 12), []);
+  for (const [from, to] of [[0], [-1], [1.5], ['1'], [null], [NaN], [Infinity], [1, 0], [1, 2.5], [1, null], [1, '2'], [3, 2]]) {
+    assert.throws(() => bo.read(doc, /** @type {any} */ (from), /** @type {any} */ (to)), /read needs whole numbers/, `${from}..${to}`);
+  }
+  assert.deepEqual(snap(file), before, 'read writes nothing: no ledger line, no file change');
+});
+
+test('read: refuses a file changed since open; works on macro files and with tracked changes', () => {
+  const { file } = sandbox(miniDocx(three));
+  const doc = bo.open(file, A);
+  fs.writeFileSync(file, miniDocx(para('other')));
+  refused(file, () => bo.read(doc), /file changed since open/);
+  const macro = sandbox(miniDocx(para('in a macro file')), 'doc.docm');
+  assert.deepEqual(bo.read(bo.open(macro.file, A)).map((x) => x.text), ['in a macro file']);
+  const tracked = sandbox(miniDocx(`<w:p><w:ins w:id="1" w:author="x"><w:r><w:t>added</w:t></w:r></w:ins><w:del w:id="2" w:author="x"><w:r><w:delText>gone</w:delText></w:r></w:del></w:p>`));
+  assert.deepEqual(bo.read(bo.open(tracked.file, A)).map((x) => x.text), ['added']);
+});
+
+// ---- many edits in one call
+/** The four ops over the fixture, the same chunk edited twice among them. `ids` are the chunk IDs at open. */
+const mixed = (ids) => [
+  { op: 'replace', chunk: ids[3], text: 'first version' },
+  { op: 'insertAfter', chunk: ids[3], text: 'below three' },
+  { op: 'insertBefore', chunk: ids[5], text: 'above five' },
+  { op: 'delete', chunk: ids[7] },
+  { op: 'replace', chunk: ids[3], text: 'second version' },
+];
+
+/** Run `fn`, calling `each` with the temp file's bytes just before every atomic rename onto `file`. */
+function onWrite(file, each, fn) {
+  const rename = fs.renameSync;
+  fs.renameSync = (a, b) => { if (b === file) each(fs.readFileSync(a)); return rename(a, b); };
+  try { return fn(); } finally { fs.renameSync = rename; }
+}
+
+test('a list: all four ops in order, one ledger line each with the hash of the file really written, under one lock', () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const ids = doc.ids.map((x) => x.id);
+  const lock = `${logPath(file)}.lock`;
+  const written = [];
+  let released = 0;
+  const rm = fs.rmSync;
+  fs.rmSync = (p, ...r) => { if (p === lock) released += 1; return rm(p, ...r); };
+  try {
+    onWrite(file, (b) => { assert.ok(fs.existsSync(lock)); written.push(`sha256:${sha(b)}`); }, () => assert.equal(bo.edit(doc, mixed(ids), A), undefined));
+  } finally { fs.rmSync = rm; }
+  assert.equal(released, 1, 'the lock is taken once for the whole list');
+  assert.equal(written.length, 5);
+  assert.deepEqual(rawLines(file).slice(1).map((l) => l.signed.file_after), written);
+  assert.equal(written.at(-1), `sha256:${sha(fs.readFileSync(file))}`);
+  assert.equal(`sha256:${doc.fileHash}`, written.at(-1));
+  const h = bo.history(file);
+  assert.deepEqual(h.map((e) => e.op), ['open', 'replace', 'insertAfter', 'insertBefore', 'delete', 'replace']);
+  assert.deepEqual(h.map((e) => e.anchor), [undefined, undefined, ids[3], ids[5], undefined, undefined]);
+  assert.equal(h[5].changes[0].before_text, 'first version', 'the second replace saw the first');
+  assert.equal(h[5].changes[0].after_text, 'second version');
+  const now = bo.read(doc);
+  assert.deepEqual(now.slice(3, 7).map((x) => x.text), ['second version', 'below three', texts(fixture('fixture'))[4], 'above five']);
+  assert.ok(!doc.ids.some((x) => x.id === ids[7]));
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  assert.deepEqual(bo.open(file, A).ids, doc.ids);
+  assert.ok(bo.history(file).every((e) => e.op !== 'outside'));
+});
+
+test('a list writes the same file as the same edits made one by one', () => {
+  const run = (go) => {
+    const { file } = sandbox(fixture('fixture'));
+    const doc = bo.open(file, A);
+    go(doc, mixed(doc.ids.map((x) => x.id)));
+    return { xml: docXml(file), bytes: sha(fs.readFileSync(file)), ids: doc.ids.map((x) => x.h) };
+  };
+  assert.deepEqual(run((doc, ops) => bo.edit(doc, ops, A)), run((doc, ops) => { for (const op of ops) bo.edit(doc, op, A); }));
+});
+
+test('a list: two insertAfter on one chunk land in reverse order', () => {
+  const { file } = sandbox(miniDocx(`${para('host')}${para('tail')}`));
+  const doc = bo.open(file, A);
+  const host = doc.ids[0].id;
+  bo.edit(doc, [{ op: 'insertAfter', chunk: host, text: 'one' }, { op: 'insertAfter', chunk: host, text: 'two' }], A);
+  assert.deepEqual(texts(file), ['host', 'two', 'one', 'tail']);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('a list: one bad edit at any position refuses all of them, names it, and leaves file, store and handle as they were', () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const ids = doc.ids.map((x) => x.id);
+  const bad = [
+    [{ op: 'replace', chunk: 'p00000000', text: 'x' }, 'no such chunk: p00000000'],
+    [{ op: 'insertAfter', chunk: ids[9], text: 'a\nb' }, 'new text has a line break: not in v1'],
+    [{ op: 'move', chunk: ids[9] }, 'unknown op: move'],
+  ];
+  const held = structuredClone(doc);
+  for (const [op, message] of bad) {
+    for (let n = 0; n < 5; n += 1) {
+      const ops = mixed(ids).slice(0, 4);
+      ops.splice(n, 0, /** @type {any} */ (op));
+      refused(file, () => bo.edit(doc, ops, A), new RegExp(`^Error: edit ${n + 1} of 5: ${message}$`));
+      assert.deepEqual(doc, held, `position ${n + 1}: the handle changed`);
+    }
+  }
+  bo.edit(doc, mixed(ids), A); // the same handle still works
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('a list: a chunk deleted earlier in it cannot be edited; an empty list is refused', () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const id = doc.ids[3].id;
+  refused(file, () => bo.edit(doc, [{ op: 'delete', chunk: id }, { op: 'replace', chunk: id, text: 'x' }], A), new RegExp(`edit 2 of 2: no such chunk: ${id}`));
+  refused(file, () => bo.edit(doc, [], A), /the list is empty/);
 });

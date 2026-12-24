@@ -21,7 +21,7 @@ Each step prints what it did, what it expected, what it got, then `✓` or `✗`
 
 A tamper step is a pass when verify catches the damage. The ledger is put back after every tamper, so each step starts clean.
 
-The 15 steps: open, edit, verify; tamper a word, the actor; an outside edit to the .docx (caught, then logged as `unknown`); find; cite; checkCite (true, altered, swapped text, and from the saved JSON in a fresh process); a quote that is not in the paragraph (refused, ledger unchanged); broken JSON on line 2 (also breaks the chain at line 3); a swapped quote, both as a changed text and as a forged text with a fitting hash; redact (still ✓, listed as redacted, history shows `null` and then the words after restore); history.
+The 16 steps: open, read, edit, verify; tamper a word, the actor; an outside edit to the .docx (caught, then logged as `unknown`); find; cite; checkCite (true, altered, swapped text, and from the saved JSON in a fresh process); a quote that is not in the paragraph (refused, ledger unchanged); broken JSON on line 2 (also breaks the chain at line 3); a swapped quote, both as a changed text and as a forged text with a fitting hash; redact (still ✓, listed as redacted, history shows `null` and then the words after restore); history.
 
 The speed section times each function on a generated 1500-paragraph document (median of 5 runs) against a budget of about 3x what the author's machine measured. Over budget is a `✗`. The last line is `N/N ✓`, or the list of failed steps.
 

@@ -1,5 +1,5 @@
 // bareoffice Module 0: docx chunks (paragraphs) with stable IDs, an RFC 6962 Merkle root, and a signed
-// hash-chained JSONL ledger, one file per document. Public API: open, find, edit, cite, checkCite, verify, history.
+// hash-chained JSONL ledger, one file per document. Public API: open, read, find, edit, cite, checkCite, verify, history.
 import { verify as edVerify } from 'node:crypto';
 import fs from 'node:fs';
 import { sha, rootOf, proveChunk, checkProof } from './merkle.js';
@@ -116,80 +116,124 @@ function assertFresh(/** @type {Doc} */ doc) {
 }
 
 /**
- * Edit one chunk in place. Write order is intent first: the signed ledger line, then the file (atomic). The line is
- * the intent; if the file never follows, the next open() logs the difference as `outside`.
- * @when You must change the document: replace, insertAfter, insertBefore or delete one chunk, found by its ID. Only the touched paragraph's XML changes.
- * @fails A refusal changes neither the file nor the ledger. Refused: a bad actor, a macro-enabled file, an unknown chunk or op, an edit that changes nothing, a file changed since open (open it again). Every op, when the document has tracked changes not yet accepted or rejected (settle them in Word), when the chunk is in a text box that Word saved twice, or when word/document.xml has, or would get, broken tags (nesting, attributes; this is not XML validation) or holds markup with no end ('broken markup in word/document.xml'). replace compares the old and new text word by word and checks each separate change on its own: all are made or none. replace, when a change touches text that is not plain typed text (a field, a form box or other content control that is not a mere wrapper, a symbol or emoji saved twice, ruby, anything unknown; words around it can be changed), when one change would reach across something that is not text (a check box, footnote mark, picture, symbol or equation; comments and bookmarks may be crossed) or add words exactly at one with typed text on both sides (such things are not in the text `find` sees: a non-breaking hyphen is, as "-"), when it would remove a tab, line break or non-breaking hyphen already there (or move one), or when the paragraph holds a text box. replace, insertAfter and insertBefore, when the new text holds a line break (a tab may be written). insertAfter and insertBefore, when the new paragraph would land inside a field that spans paragraphs or inside such a content control. delete, when the paragraph is part of such a field or control, holds a form piece (a content control that is not a mere wrapper, other than a citation, or an old-style form field, in a text box inside it too: remove the paragraph in Word), a section break or a text box, or is the last one a table cell or text box needs. Also throws 'ledger is busy' (another process held the write lock for over 2 seconds: try again), 'ledger moved on since this document was opened' (open again), and when the file cannot be written after the ledger line (open again).
- * @param {Doc} doc
+ * One op worked out on `state`: the next state, what its ledger line says, and the range `from`..`to` of `state.xml`
+ * (the target paragraph) that holds all that changed. No side effects; throws the refusal.
+ * @param {{xml: string, paras: import('./docx.js').Para[], ids: import('./types.js').Chunk[]}} state
  * @param {Op} op
+ */
+function applyOp({ xml, paras, ids }, op) {
+  let target = ''; // the XML of the paragraph the op points at: nothing outside it is removed
+  let from = 0;
+  let to = 0;
+  const at = (/** @type {unknown} */ cid) => {
+    const i = ids.findIndex((x) => x.id === cid);
+    if (i < 0) throw new Error(`no such chunk: ${cid}`);
+    ({ start: from, end: to } = paras[i]);
+    target = xml.slice(from, to);
+    // every op finds its target here; editing one copy of a twin would make apps show different words (D30)
+    if (paras[i].twin) throw new Error('paragraph is in a text box that Word saved twice: edit refused, change it in Word');
+    return i;
+  };
+  /** @type {string} */ let next;
+  /** @type {import('./types.js').Change} */ let change;
+  /** @type {string[]} */ let texts;
+  /** @type {string|undefined} */ let anchor; // inserts only: the chunk the caller pointed at (D29)
+  const old = (/** @type {number} */ i) => `sha256:${ids[i].h}`;
+  if (op.op === 'replace') {
+    const i = at(op.chunk);
+    next = replaceText(xml, paras[i], op.text);
+    change = { chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: `sha256:${sha(op.text)}` };
+    texts = [paras[i].text, op.text];
+  } else if (op.op === 'insertAfter' || op.op === 'insertBefore') {
+    const i = at(op.chunk);
+    next = (op.op === 'insertAfter' ? insertAfter : insertBefore)(xml, paras[i], op.text);
+    let spot = i; // where the new paragraph lands: after `i` means after the paragraphs inside it (a text box) too
+    if (op.op === 'insertAfter') do spot += 1; while (spot < paras.length && paras[spot].start < paras[i].end);
+    change = { chunk: newId(), addr: `p:${spot + 1}`, before: null, after: `sha256:${sha(op.text)}` };
+    texts = [op.text];
+    anchor = op.chunk;
+  } else if (op.op === 'delete') {
+    const i = at(op.chunk);
+    next = deleteParagraph(xml, paras[i]);
+    change = { chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: null };
+    texts = [paras[i].text];
+  } else throw new Error(`unknown op: ${/** @type {any} */ (op).op}`);
+  if (next === xml) throw new Error('edit changes nothing');
+  const nextIds = applyChanges(ids, [change]);
+  // Text hashes cannot see broken structure, so the tags must be sound (D31). The target is checked as it was too,
+  // as a delete can remove a bad tag; the whole old XML only to choose the message.
+  if (!soundTags(next) || !soundTags(target)) {
+    if (!soundTags(xml)) throw new Error('word/document.xml already has broken tags: edit refused');
+    if (!soundTags(next)) throw new Error('edit would break the XML tags of word/document.xml: refused');
+  }
+  // Safety net: the edited file must parse to exactly the chunk list we are about to log.
+  const after = paragraphs(next);
+  if (after.length !== nextIds.length || after.some((p, k) => sha(p.text) !== nextIds[k].h)) throw new Error('edit would not apply cleanly: refused');
+  return { state: { xml: next, paras: after, ids: nextIds }, from, to, change, text: textMap(texts), anchor };
+}
+
+/**
+ * Edit chunks in place: one op, or a list of them applied in order, each seeing the result of the ones before. Every op is
+ * checked in memory before anything is written. Then, one op at a time, the write order is intent first: the signed ledger
+ * line, then the file (atomic). The line is the intent; if the file never follows, the next open() logs the difference as `outside`.
+ * Each op gets its own ledger line. In one list, two `insertAfter` on the same chunk land in reverse order, because each goes
+ * right after that chunk; and an op cannot point at a paragraph inserted earlier in the same list, as its ID is not known yet.
+ * @when You must change the document: replace, insertAfter, insertBefore or delete chunks, found by their IDs. Give a list to make several changes that are all checked before any is written. Only the touched paragraphs' XML changes.
+ * @fails A refusal changes neither the file nor the ledger (nor the handle), for a list too: one bad op refuses them all, and the message names it (`edit 3 of 5: ...`). Refused: an empty list, a bad actor, a macro-enabled file, an unknown chunk (also one deleted earlier in the list) or op, an edit that changes nothing, a file changed since open (open it again). Every op, when the document has tracked changes not yet accepted or rejected (settle them in Word), when the chunk is in a text box that Word saved twice, or when word/document.xml has, or would get, broken tags (nesting, attributes; this is not XML validation) or holds markup with no end ('broken markup in word/document.xml'). replace compares the old and new text word by word and checks each separate change on its own: all are made or none. replace, when a change touches text that is not plain typed text (a field, a form box or other content control that is not a mere wrapper, a symbol or emoji saved twice, ruby, anything unknown; words around it can be changed), when one change would reach across something that is not text (a check box, footnote mark, picture, symbol or equation; comments and bookmarks may be crossed) or add words exactly at one with typed text on both sides (such things are not in the text `find` sees: a non-breaking hyphen is, as "-"), when it would remove a tab, line break or non-breaking hyphen already there (or move one), or when the paragraph holds a text box. replace, insertAfter and insertBefore, when the new text holds a line break (a tab may be written). insertAfter and insertBefore, when the new paragraph would land inside a field that spans paragraphs or inside such a content control. delete, when the paragraph is part of such a field or control, holds a form piece (a content control that is not a mere wrapper, other than a citation, or an old-style form field, in a text box inside it too: remove the paragraph in Word), a section break or a text box, or is the last one a table cell or text box needs. Also throws 'ledger is busy' (another process held the write lock for over 2 seconds: try again), 'ledger moved on since this document was opened' (open again), and when the file cannot be written after the ledger line (open again). If something fails while a list is being written (another program changed the file, a write failed), the ops before it stay written: the message says how many ('2 of 5 edits were written, the rest were not: ...') and the handle matches them.
+ * @param {Doc} doc
+ * @param {Op|Op[]} ops
  * @param {{actor: string}} opts
  * @returns {void}
  * @example
  * const [hit] = find(doc, 'net 30 days');
  * edit(doc, { op: 'replace', chunk: hit.chunk, text: 'Payment is due within 14 days.' }, { actor: 'agent:a' });
+ * edit(doc, [{ op: 'insertAfter', chunk: hit.chunk, text: 'Late payment bears interest.' }, { op: 'delete', chunk: doc.ids[0].id }], { actor: 'agent:a' });
  */
-export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
+export function edit(doc, ops, { actor } = /** @type {any} */ ({})) {
   checkActor(actor);
   if (doc.readOnly) throw new Error('macro-enabled file: edit refused');
+  const many = Array.isArray(ops);
+  const list = Array.isArray(ops) ? ops : [ops];
+  if (!list.length) throw new Error('no edits: the list is empty');
   signingKey(); // fail before anything is written
-  // the lock spans the file read, the log line and the file replace: one pair, never a ledger ahead of the file
+  // the lock spans the file read, the log lines and the file replaces: never a ledger more than one line ahead of the file
   withLock(doc.ledger, () => {
-    const buf = assertFresh(doc);
-    const { zip, xml, paras } = loadDocx(buf);
-    let target = ''; // the XML of the paragraph the op points at: nothing outside it is removed
-    const at = (/** @type {unknown} */ cid) => {
-      const i = doc.ids.findIndex((x) => x.id === cid);
-      if (i < 0) throw new Error(`no such chunk: ${cid}`);
-      target = xml.slice(paras[i].start, paras[i].end);
-      // every op finds its target here; editing one copy of a twin would make apps show different words (D30)
-      if (paras[i].twin) throw new Error('paragraph is in a text box that Word saved twice: edit refused, change it in Word');
-      return i;
-    };
-    /** @type {string} */ let next;
-    /** @type {import('./types.js').Change} */ let change;
-    /** @type {string[]} */ let texts;
-    /** @type {string|undefined} */ let anchor; // inserts only: the chunk the caller pointed at (D29)
-    const old = (/** @type {number} */ i) => `sha256:${doc.ids[i].h}`;
-    if (op.op === 'replace') {
-      const i = at(op.chunk);
-      next = replaceText(xml, paras[i], op.text);
-      change = { chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: `sha256:${sha(op.text)}` };
-      texts = [paras[i].text, op.text];
-    } else if (op.op === 'insertAfter' || op.op === 'insertBefore') {
-      const i = at(op.chunk);
-      next = (op.op === 'insertAfter' ? insertAfter : insertBefore)(xml, paras[i], op.text);
-      let to = i; // where the new paragraph lands: after `i` means after the paragraphs inside it (a text box) too
-      if (op.op === 'insertAfter') do to += 1; while (to < paras.length && paras[to].start < paras[i].end);
-      change = { chunk: newId(), addr: `p:${to + 1}`, before: null, after: `sha256:${sha(op.text)}` };
-      texts = [op.text];
-      anchor = op.chunk;
-    } else if (op.op === 'delete') {
-      const i = at(op.chunk);
-      next = deleteParagraph(xml, paras[i]);
-      change = { chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: null };
-      texts = [paras[i].text];
-    } else throw new Error(`unknown op: ${/** @type {any} */ (op).op}`);
-    if (next === xml) throw new Error('edit changes nothing');
-    const ids = applyChanges(doc.ids, [change]);
-    // Text hashes cannot see broken structure, so the tags must be sound (D31). The target is checked as it was too,
-    // as a delete can remove a bad tag; the whole old XML only to choose the message.
-    if (!soundTags(next) || !soundTags(target)) {
-      if (!soundTags(xml)) throw new Error('word/document.xml already has broken tags: edit refused');
-      if (!soundTags(next)) throw new Error('edit would break the XML tags of word/document.xml: refused');
+    const { zip, xml, paras } = loadDocx(assertFresh(doc));
+    // First every op, in memory. Kept per op: only its own piece of XML.
+    let state = { xml, paras, ids: doc.ids };
+    const plan = list.map((op, n) => {
+      let made;
+      try { made = applyOp(state, op); } catch (e) {
+        if (!many) throw e;
+        throw new Error(`edit ${n + 1} of ${list.length}: ${/** @type {Error} */ (e).message}`);
+      }
+      const { from, to, change, anchor } = made;
+      const piece = made.state.xml.slice(from, to + made.state.xml.length - state.xml.length);
+      state = made.state;
+      // copied: a slice of a string keeps the whole string alive
+      return { from, to, change, anchor, op: op.op, ...structuredClone({ piece, text: made.text }) };
+    });
+    // Then write them, one at a time.
+    let now = xml;
+    for (const [written, step] of plan.entries()) {
+      try {
+        now = now.slice(0, step.from) + step.piece + now.slice(step.to);
+        const out = replaceEntry(zip, DOC_XML, Buffer.from(now, 'utf8'));
+        const ids = applyChanges(doc.ids, [step.change]);
+        assertFresh(doc); // right before the line: another program's change made meanwhile is never overwritten
+        appendLine(doc.ledger, { actor, op: step.op, changes: [step.change], text: step.text, rootBefore: rootOf(doc.ids), rootAfter: rootOf(ids), fileAfter: `sha256:${sha(out)}`, anchor: step.anchor });
+        try {
+          writeAtomic(doc.path, out, fs.statSync(doc.path).mode & 0o777);
+        } catch (e) {
+          throw new Error(`edit is logged but the file could not be written (${/** @type {Error} */ (e).message}): open the file again`);
+        }
+        doc.ids = ids;
+        doc.fileHash = sha(out);
+      } catch (e) {
+        if (!written) throw e;
+        throw new Error(`${written} of ${list.length} edits were written, the rest were not: ${/** @type {Error} */ (e).message}`);
+      }
     }
-    // Safety net: the edited file must parse to exactly the chunk list we are about to log.
-    const after = paragraphs(next).map((p) => sha(p.text));
-    if (after.length !== ids.length || after.some((h, k) => h !== ids[k].h)) throw new Error('edit would not apply cleanly: refused');
-    const out = replaceEntry(zip, DOC_XML, Buffer.from(next, 'utf8'));
-    const rootBefore = rootOf(doc.ids);
-    appendLine(doc.ledger, { actor, op: op.op, changes: [change], text: textMap(texts), rootBefore, rootAfter: rootOf(ids), fileAfter: `sha256:${sha(out)}`, anchor });
-    try {
-      writeAtomic(doc.path, out, fs.statSync(doc.path).mode & 0o777);
-    } catch (e) {
-      throw new Error(`edit is logged but the file could not be written (${/** @type {Error} */ (e).message}): open the file again`);
-    }
-    doc.ids = ids;
-    doc.fileHash = sha(out);
   });
 }
 
@@ -198,6 +242,24 @@ export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
  */
 function chunkTexts(doc) {
   return loadDocx(assertFresh(doc)).paras.map((p) => p.text);
+}
+
+/**
+ * The chunks and their text, all of them or those from `from` to `to`, counted from 1 like `p:N`, both inclusive. Reads
+ * only and is not a ledger line: `open` already logged that the document was read.
+ * @when You need the words of the document, or of a stretch of it, not only where some words are (that is `find`).
+ * @fails Throws if `from` or `to` is not a whole number of at least 1, if `to` is before `from`, or if the file changed since `open` ("file changed since open"). `to` past the end stops at the end; `from` past the end is an empty array.
+ * @param {Doc} doc
+ * @param {number} [from] first paragraph; default the first
+ * @param {number} [to] last paragraph; default the last
+ * @returns {{chunk: string, addr: string, text: string}[]} in document order: chunk ID, position (`p:N`), text
+ * @example
+ * for (const { addr, text } of read(doc, 1, 20)) console.log(addr, text);
+ */
+export function read(doc, from = 1, to = undefined) {
+  const whole = (/** @type {number} */ n) => Number.isInteger(n) && n >= 1;
+  if (!whole(from) || (to !== undefined && (!whole(to) || to < from))) throw new Error('read needs whole numbers of at least 1, with "to" not before "from"');
+  return chunkTexts(doc).slice(from - 1, to).map((text, k) => ({ chunk: doc.ids[from - 1 + k].id, addr: `p:${from + k}`, text }));
 }
 
 /**
