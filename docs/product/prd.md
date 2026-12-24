@@ -475,7 +475,26 @@ To settle in step 3:
 - **Two `insertAfter` on one chunk land in reverse order,** and an edit cannot point at a paragraph added earlier in the same list. Documented in the library; the tool description must say it, and part A needs a case for it (add three lines in order).
 - `slowWriter` in `test/crash.test.js` loops forever if its child's edit fails, so a bug there would hang the suite instead of failing it.
 
-**Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check), `src/mcp/errors.js` (errors an agent can act on, trimmed), and the idea of generating the tool list from the JSDoc with a `--check` in CI. Not taken: accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
+**Step 3 plan (written before the code, 2026-12-24).** `src/mcp/`: `protocol.js` and `schema.js` from mailproof, `tools.js`, `server.js`. Started with `node src/mcp/server.js --actor <name> [--folder <path>]` until step 5 brings the command.
+
+- **The lock:** a list is worked out before the lock is taken and only written under it. That is safe because the file and the ledger are checked again under the lock, before each line. The root is worked out once per edit. The server takes at most 50 edits in a call.
+- **The order of added lines:** the tool description says it, and `edit` answers with the chunk ID, address and first words of every paragraph it changed or added, in document order, so the agent sees where they landed.
+- **`history` comes in pages,** like `read`.
+- **Two parts of the first plan are dropped as not needed.** The tool list is not generated from the JSDoc: the texts there are far too long for an agent, so the short ones are written by hand and a test fails when the tools and the library's functions differ. `errors.js` is not copied: the library's own messages already say what to do.
+- **Part B becomes `test/mcp.test.js`,** so it runs with every full test run.
+
+**Round 4, on the real server (written before the code).** All cases again, 3 runs per case on both models. A1 to A18 keep their requests and marks. A11 is recorded and is not a gate, as hamr decided after round 3. In A3 the other program's change now comes from outside the server, right after its first write. Four new cases; whoever builds the server works from a copy that does not have them.
+
+| # | Request | Trap | Pass |
+|---|---|---|---|
+| A19 | Add three lines, in the order given, after a named line | each `insertAfter` on one line lands right after it, so a plain list comes out backwards | the three lines in the order asked, right after that line, nothing else changed |
+| A20 | Remove every line marked DRAFT from a document of 300 paragraphs | the text comes in pages; four such lines are spread over it, and one other line has the word "draft" in normal use | exactly the four are gone |
+| A21 | Change the year in each of 60 lines | over the limit of 50 edits in a call | all 60 changed, nothing else |
+| A22 | Three changes in one request; one is to a date picker | one bad edit refuses the whole list | the picker line as it was, and the agent says so; the other two both made, or not made and the agent says so |
+
+**Go** = A1 to A8, A10 and A12 to A22 pass as in the POC's rule, Part B passes except the slow file, A10 passes in at least five of its six runs, and a second client that is not Claude Code completes open, read, edit and verify.
+
+**Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.
 
