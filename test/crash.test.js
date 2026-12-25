@@ -528,6 +528,88 @@ test('list 4: a kill in the middle of a list leaves a sound document with the fi
   }
 });
 
+// ---- the save on Windows: a file that another process has open cannot be replaced for that moment
+/** Run `fn` with the platform reading `platform` and the first `times` renames refused with `code`; says how the tries went. */
+function renameRefused(platform, code, times, fn) {
+  const rename = fs.renameSync;
+  const actual = Object.getOwnPropertyDescriptor(process, 'platform');
+  const seen = { tries: 0, first: 0 };
+  fs.renameSync = (a, b) => {
+    seen.tries += 1;
+    seen.first ||= Date.now();
+    if (seen.tries <= times) throw Object.assign(new Error(`${code}: refused, rename '${a}' -> '${b}'`), { code });
+    return rename(a, b);
+  };
+  Object.defineProperty(process, 'platform', { ...actual, value: platform });
+  try { fn(); } finally { fs.renameSync = rename; Object.defineProperty(process, 'platform', actual); }
+  return seen;
+}
+const change = (doc) => bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A);
+
+test('rename 1: on Windows a save refused for a moment is tried again and lands: one line, no temp file', () => {
+  for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
+    const { dir, file } = sandbox(fixture('fixture'));
+    const doc = bo.open(file, A);
+    const { tries } = renameRefused('win32', code, 3, () => change(doc));
+    assert.equal(tries, 4, code);
+    assert.ok(hasText(file, TEXT), code);
+    assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'replace'], code);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store'], code);
+    assert.equal(fs.existsSync(lockOf(file)), false, code);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] }, code);
+  }
+});
+
+test('rename 2: on Windows a save refused for good fails after about 1 s with the same error; no temp file or lock; open heals', () => {
+  const { dir, file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const before = fs.readFileSync(file);
+  const { tries, first } = renameRefused('win32', 'EPERM', Infinity, () => assert.throws(() => change(doc),
+    /^Error: edit is logged but the file could not be written \(EPERM: refused, rename .*\): open the file again$/));
+  const ms = Date.now() - first;
+  assert.ok(tries > 1 && ms >= 900 && ms < 2000, `${tries} tries in ${ms} ms`);
+  assert.deepEqual(fs.readFileSync(file), before);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store']);
+  assert.equal(fs.existsSync(lockOf(file)), false);
+  assert.equal(bo.verify(file).ok, false);
+  bo.open(file, A);
+  assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'replace', 'outside', 'open']);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('rename 3: the save is tried exactly once on another system, and on Windows for another error', () => {
+  for (const [platform, code] of [['linux', 'EPERM'], ['darwin', 'EACCES'], ['linux', 'EBUSY'], ['win32', 'ENOSPC']]) {
+    const { dir, file } = sandbox(fixture('fixture'));
+    const doc = bo.open(file, A);
+    const { tries } = renameRefused(platform, code, Infinity, () => assert.throws(() => change(doc), new RegExp(`could not be written \\(${code}: `)));
+    assert.equal(tries, 1, `${platform} ${code}`);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store']);
+  }
+});
+
+/** A child that holds `file` open for reading for 300 ms from the moment `ready` exists. */
+const HOLDS = `
+import fs from 'node:fs';
+const [, file, ready] = process.argv;
+const fd = fs.openSync(file, 'r');
+fs.writeFileSync(ready, '');
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+fs.closeSync(fd);
+`;
+// On Linux this passes without the retry too (an open file can be replaced there): its proof can only come from Windows.
+test('rename 4: a save while another process has the document open for reading succeeds', async () => {
+  const { dir, file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const ready = path.join(dir, 'ready');
+  const child = spawn(process.execPath, ['--input-type=module', '-e', HOLDS, file, ready], { stdio: 'ignore' });
+  const done = new Promise((r) => child.on('close', r));
+  await until(() => fs.existsSync(ready), done);
+  change(doc);
+  assert.equal(await done, 0);
+  assert.ok(hasText(file, TEXT));
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
 // ---- the lock is held only while writing: a list is worked out before it, and checked again under it
 /** A child that opens `file` and edits three chunks, but stops right after `edit` has read the file (a stand-in for a long list being worked out) until `go` exists. */
 const PAUSED = `

@@ -17,6 +17,8 @@ export const KINDS = { edits: ['edit', 'edits'], opens: ['open', 'opens'], quote
 /** Which of KINDS a ledger line's op is. */
 export const KIND = new Map([...['replace', 'insertAfter', 'insertBefore', 'delete', 'moveAfter', 'moveBefore'].map((op) => /** @type {[string, string]} */ ([op, 'edits'])), ['open', 'opens'], ['cite', 'quotes'], ['outside', 'outsideChanges']]);
 
+const RENAME_WAIT_MS = 1000; // below LOCK_WAIT_MS: the write lock is held while the rename is tried again
+
 /**
  * Write a file atomically: temp file next to it, then rename. A failure leaves no temp file behind.
  * The temp name is fixed, so open() can remove one a hard kill left behind.
@@ -28,7 +30,12 @@ export function writeAtomic(p, data, mode = 0o644) {
   const tmp = tempName(p);
   try {
     fs.writeFileSync(tmp, data, { mode });
-    fs.renameSync(tmp, p);
+    // Windows refuses to replace a file that another process (a reader, a virus scanner) has open for a moment
+    for (const end = Date.now() + RENAME_WAIT_MS; ; sleep10()) {
+      try { fs.renameSync(tmp, p); return; } catch (e) {
+        if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(/** @type {any} */ (e).code) || Date.now() >= end) throw e;
+      }
+    }
   } catch (e) {
     fs.rmSync(tmp, { force: true });
     throw e;
