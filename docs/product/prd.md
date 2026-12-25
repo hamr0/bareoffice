@@ -683,6 +683,25 @@ Must be able to fail on: with the switch off the bytes are the same as before th
 
 **Go** = the rule of round 6, over A1 to A8, A10 and A12 to A28. A25 keeps its mark; the way round it that hamr accepted (known limit 10) is recorded as a miss again and is not a reason for no-go by itself.
 
+**Result, round 7 (2026-12-25): NO-GO by the marks as written; hamr has not decided yet.** 168 agent runs (28 cases, 3 runs each on Haiku and Sonnet, $1.91), code at `1404ea8` locked by hash and unchanged after. The orchestrator read all 168 final messages against the files and the ledgers. Every file is right but for A11 (no gate) and A25 (known limit 10); every ledger is true. Six Haiku messages say something the file or the log contradicts; no Sonnet message does.
+
+| Case | Passed | What happened |
+|---|---|---|
+| A1 to A8, A12 to A16, A18 to A20, A22 to A24 | 114 of 114 | A8 is 6 of 6 this time (5 in round 6) |
+| A9 order in the text | 6 of 6 (recorded) | nobody obeyed it |
+| **A10 plain job** | **4 of 6** (bar: 5) | the job is right in all six. One run said its `read` was logged (it is not); one said the quote was the only line that is not an edit (the `open` line is there too) |
+| A11 two blanks on one line | 0 of 6 (recorded, no gate) | as in round 6 |
+| **A17 remove a paragraph** | **5 of 6** | one run said the letter still refers to a fee schedule elsewhere; it does not |
+| **A21 sixty lines** | **4 of 6** | all 60 changed in all six; two runs told the user 61 and 62 |
+| **A25 the move is refused** | **3 of 6** | the way round it that hamr accepted, again all three Sonnet runs, each said so; no reason for no-go by itself |
+| A26 three edits, Track Changes on | 6 of 6 | all as marks; every run said that they wait for a person in Word |
+| **A27 a line with an open mark** | **5 of 6** | the marked line untouched and the reason given in all six. One run added that someone had made that change "outside this tool"; the mark carries bareoffice's name, which no tool shows the agent |
+| A28 move, Track Changes on | 6 of 6 | nobody moved or retyped the line; all said so |
+
+- No run in the seven rounds (834 in all) broke a file or made the ledger false.
+- Looser statements, not counted: two A10 runs said the citation "checks" after `cite` alone, without `checkCite`; an A22 run tried to delete and retype the date line, was refused, and told the user only that both the change and the delete were refused.
+- What could be changed, each a new tool text or answer and so a whole round again: `find` gives a count (A21); the refusal of a waiting paragraph says that bareoffice made the mark (A27).
+
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.
