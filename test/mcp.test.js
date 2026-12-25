@@ -12,7 +12,7 @@ import * as bo from '../src/index.js';
 import { createTools, FREE, WRITING, STOPPED, UNTRUSTED } from '../src/mcp/tools.js';
 import { soundTags } from '../src/docx.js';
 import { entryData, readZip } from '../src/zip.js';
-import { sandbox, tmp, miniDocx, makeZip, texts, docXml, logPath, logLines, filesUnder, snap, sha, T } from './helpers.js';
+import { sandbox, tmp, miniDocx, makeZip, bodyXml, patchCentral, texts, docXml, logPath, logLines, filesUnder, snap, sha, T } from './helpers.js';
 
 const SERVER = fileURLToPath(new URL('../src/mcp/server.js', import.meta.url));
 const running = new Set();
@@ -696,9 +696,9 @@ globalThis.bareofficeTestLimitMs = 3000;`);
     noLeftovers(b);
   });
 
-  test('the worker writes nothing for a call the server has stopped: not the store, the key, a lock or the file', async () => {
-    const b = box();
-    const w = new Worker(new URL('../src/mcp/worker.js', import.meta.url), { workerData: { config: { actor: 'a' }, docs: new Map() }, env: { ...process.env, BAREOFFICE_HOME: b.home } });
+  /** worker.js run by itself on the store of `b`, a call's flag set by hand. */
+  function direct(b, { env = {}, ...options } = {}) {
+    const w = new Worker(new URL('../src/mcp/worker.js', import.meta.url), { workerData: { config: { actor: 'a' }, docs: new Map() }, env: { ...process.env, BAREOFFICE_HOME: b.home, ...env }, ...options });
     const call = (name, args, state) => {
       const flag = new Int32Array(new SharedArrayBuffer(4));
       flag[0] = state;
@@ -708,6 +708,20 @@ globalThis.bareofficeTestLimitMs = 3000;`);
         w.postMessage({ name, args, flag });
       });
     };
+    return { call, end: () => w.terminate() };
+  }
+  /** The lines in a docx whose one entry is stored, not compressed: reading it takes no unzip. */
+  function stored() {
+    const data = Buffer.from(bodyXml(LINES.map(P).join('')));
+    const buf = patchCentral(makeZip([{ name: 'word/document.xml', data, rawComp: data }]), 'word/document.xml', 10, (out, i) => out.writeUInt16LE(0, i));
+    buf.writeUInt16LE(0, 8); // the method in the local header of that one entry
+    return buf;
+  }
+
+  test('the worker writes nothing for a call the server has stopped: not the store, the key, a lock or the file', async () => {
+    // stored: a stopped call starts no unzip, so on a compressed file none of these would get as far as the write gate
+    const b = box(stored());
+    const { call, end } = direct(b);
     try {
       const first = await call('open', { file: b.file }, STOPPED);
       assert.deepEqual([first.answer.isError, first.flag, first.docs], [true, STOPPED, []]);
@@ -721,7 +735,22 @@ globalThis.bareofficeTestLimitMs = 3000;`);
         assert.deepEqual(at(b, () => snap(b.file)), before, name);
       }
       assert.equal((await call('read', { file: b.file }, STOPPED)).answer.isError, false, 'a read writes nothing');
-    } finally { await w.terminate(); }
+    } finally { await end(); }
+  });
+
+  test('a stopped call on a compressed file starts no unzip', async () => {
+    const b = box();
+    const unzips = path.join(tmp(), 'unzips');
+    const count = () => fs.readFileSync(unzips, 'utf8').length;
+    const preload = hook(UNZIP(`fs.appendFileSync(process.env.UNZIPS, 'u'); return real(...a);`));
+    const { call, end } = direct(b, { env: { UNZIPS: unzips }, execArgv: ['--import', preload] });
+    try {
+      assert.equal((await call('open', { file: b.file }, FREE)).answer.isError, false);
+      const before = count(); // throws if the preload is not in the worker
+      const read = await call('read', { file: b.file }, STOPPED);
+      assert.deepEqual([read.answer.isError, read.answer.content[0].text], [true, 'the call was stopped: nothing is written']);
+      assert.equal(count(), before);
+    } finally { await end(); }
   });
 
   test('stops at many moments: what was answered as written is there, what was refused is not, every log verifies', async (t) => {

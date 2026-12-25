@@ -765,6 +765,8 @@ The slow-file tests of the MCP server used a pile of `<w:tab ` that is no longer
 
 Pass marks: (1) a call whose limit passes during an unzip is refused with the same words, after the unzip has ended and not before, and the server lives on; this fails on today's code. (2) A call that is stopped never starts another unzip and never writes. (3) Stops aimed at the first unzip, enough of them that today's code aborts several times, give no abort. (4) The full suite is green, and "stops at many moments" passes every time in 20 runs.
 
+One old test changed: "the worker writes nothing for a call the server has stopped" now uses a file that is not compressed. On a compressed one a stopped call ends at the unzip and would never reach the write gate the test is about. What it asserts is the same.
+
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.
