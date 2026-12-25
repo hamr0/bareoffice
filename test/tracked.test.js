@@ -421,10 +421,21 @@ test('a body with no w:sectPr: insert after its last paragraph', () => {
 });
 
 test('the end of the body where the old last look cannot be carried over is refused', () => {
-  for (const pPr of ['<w:pPr><w:sectPr><w:pgSz w:w="1"/></w:sectPr></w:pPr>', '<w:pPr ><w:jc w:val="center"/></w:pPr>']) {
+  for (const pPr of ['<w:pPr><w:sectPr><w:pgSz w:w="1"/></w:sectPr></w:pPr>', '<w:pPr/>']) {
     const { d, file } = start(`${P(`${pPr}${R('a')}`)}${SECT}`);
     refused(file, () => bo.edit(d, after(id(d, 0), 'b'), A), NO_PLACE);
   }
+});
+
+test('the end of the body after a <w:pPr > with a space: the look is carried, and Reject All gives the old document back', () => {
+  const old = `${P(`<w:pPr ><w:jc w:val="center"/></w:pPr>${R('a')}`)}${SECT}`;
+  const { d, file } = start(old);
+  bo.edit(d, after(id(d, 0), 'b'), A);
+  const xml = docXml(file).replaceAll('<w:pPr >', '<w:pPr>'); // settle and looks know the plain spelling only
+  assert.deepEqual(texts(file), ['a', 'b']);
+  for (const p of looks(xml)) assert.match(p.pPr, /^<w:pPr><w:jc w:val="center"\/>/);
+  assert.deepEqual(looks(settle(xml, 'reject')), looks(bodyXml(old.replace('<w:pPr >', '<w:pPr>'))));
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
 const HOLDS = {

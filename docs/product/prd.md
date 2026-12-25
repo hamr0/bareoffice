@@ -739,6 +739,14 @@ Pass marks, all needed:
 4. Hostile XML is read in linear time, now many unclosed `<w:tab `, `<w:br ` and `<w:cr ` too (the fix ledger entry on `OWN`).
 5. The speed budgets of the walk hold, and the full suite is green. A test that relied on the old misreading may change only with its reason written here.
 
+**Three old tests changed, each because it held the misreading in place (written before the final code):**
+
+- `refuse.test.js`, "an edit whose result is not well nested ...": it needed the reader to count tags inside comments. Now the paragraph is read right and deleting it is accepted.
+- `tracked.test.js`, "the end of the body where the old last look cannot be carried over": `<w:pPr >`, with a space, was refused only because the reader did not see it. Now the look is read and carried, so the insert is right. `<w:pPr/>` takes its place as a refused case.
+- `docx.test.js`, `soundTags` took a raw `<` inside a quoted value for sound. XML forbids it, and it leaves the same hole open: `<w:t w:x="a>b<c">` could still get an edit inside the attribute. Such a file is now one with broken tags (D31): read and cited, never edited.
+
+The slow-file tests of the MCP server used a pile of `<w:tab ` that is no longer slow; the file is now slow because its thread is held. What they prove is the same.
+
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.

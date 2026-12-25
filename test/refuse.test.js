@@ -387,6 +387,7 @@ const UNREADABLE = {
   'a comment with no end after the text': [`<w:p>${T('a')}<!-- never</w:p><w:p>${T('b')}</w:p>`, ['a', 'b']],
   'a tag with no end': [`<w:p>${T('a')}<w:x </w:p><w:p>${T('b')}</w:p>`, ['a', 'b']],
   'an attribute value with no end': [`<w:p>${T('a')}</w:p><w:p x="1>${T('b')}</w:p>`, ['a', 'b']],
+  'a raw < in an attribute value': ['<w:p><w:r><w:t w:x="a>b<c">hi</w:t></w:r></w:p>', ['b<c">hi']],
 };
 for (const [name, [body, read]] of Object.entries(UNREADABLE)) {
   test(`refuse: ${name} is read as before, and every edit refused`, () => {
