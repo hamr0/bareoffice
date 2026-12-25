@@ -17,23 +17,25 @@ export const KINDS = { edits: ['edit', 'edits'], opens: ['open', 'opens'], quote
 /** Which of KINDS a ledger line's op is. */
 export const KIND = new Map([...['replace', 'insertAfter', 'insertBefore', 'delete', 'moveAfter', 'moveBefore'].map((op) => /** @type {[string, string]} */ ([op, 'edits'])), ['open', 'opens'], ['cite', 'quotes'], ['outside', 'outsideChanges']]);
 
-const RENAME_WAIT_MS = 1000; // below LOCK_WAIT_MS: the write lock is held while the rename is tried again
+const RENAME_WAIT_MS = 1000; // one wait for all the saves of one `edit`, from the first refused one. The write lock is held meanwhile: keep it below LOCK_WAIT_MS
 
 /**
  * Write a file atomically: temp file next to it, then rename. A failure leaves no temp file behind.
  * The temp name is fixed, so open() can remove one a hard kill left behind.
  * @param {string} p
  * @param {string|Buffer} data
- * @param {number} [mode]
+ * @param {number} mode
+ * @param {{end: number, check: () => void}} retry `end`: when to give up (0 until the first refusal); `check` throws if `p` must no longer be replaced
  */
-export function writeAtomic(p, data, mode = 0o644) {
+export function writeAtomic(p, data, mode, retry) {
   const tmp = tempName(p);
   try {
     fs.writeFileSync(tmp, data, { mode });
-    // Windows refuses to replace a file that another process (a reader, a virus scanner) has open for a moment
-    for (const end = Date.now() + RENAME_WAIT_MS; ; sleep10()) {
+    // Windows refuses to replace a file that another process (a reader, a virus scanner) has open for a moment.
+    // That process may be saving it, so it is checked again before each new try.
+    for (;; sleep10(), retry.check()) {
       try { fs.renameSync(tmp, p); return; } catch (e) {
-        if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(/** @type {any} */ (e).code) || Date.now() >= end) throw e;
+        if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(/** @type {any} */ (e).code) || Date.now() >= (retry.end ||= Date.now() + RENAME_WAIT_MS)) throw e;
       }
     }
   } catch (e) {

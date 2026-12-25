@@ -96,7 +96,7 @@ test('crash 3b: an atomic write that fails at the rename (temp already written) 
   const { dir } = sandbox(fixture('fixture'));
   const target = path.join(dir, 'target');
   fs.mkdirSync(path.join(target, 'inside'), { recursive: true }); // a rename onto a non-empty directory fails
-  assert.throws(() => writeAtomic(target, 'data'));
+  assert.throws(() => writeAtomic(target, 'data', 0o644, { end: 0, check() {} })); // on Windows this is one of the errors that is tried again
   assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'target']);
 });
 
@@ -532,7 +532,7 @@ test('list 4: a kill in the middle of a list leaves a sound document with the fi
 });
 
 // ---- the save on Windows: a file that another process has open cannot be replaced for that moment
-/** Run `fn` with the platform reading `platform` and the first `times` renames refused with `code`; says how the tries went. */
+/** Run `fn` with the platform reading `platform` and renames refused with `code`: the first `times` of them, or those for which `times(try)` is true; says how the tries went. */
 function renameRefused(platform, code, times, fn) {
   const rename = fs.renameSync;
   const actual = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -540,7 +540,7 @@ function renameRefused(platform, code, times, fn) {
   fs.renameSync = (a, b) => {
     seen.tries += 1;
     seen.first ||= Date.now();
-    if (seen.tries <= times) throw Object.assign(new Error(`${code}: refused, rename '${a}' -> '${b}'`), { code });
+    if (typeof times === 'function' ? times(seen.tries) : seen.tries <= times) throw Object.assign(new Error(`${code}: refused, rename '${a}' -> '${b}'`), { code });
     return rename(a, b);
   };
   Object.defineProperty(process, 'platform', { ...actual, value: platform });
@@ -614,6 +614,79 @@ test('rename 4: a save while another process has the document open for reading s
   change(doc);
   assert.equal(await done, 0);
   assert.ok(hasText(file, TEXT));
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('rename 5: on Windows another program saves during the wait: its save stays, the edit is refused; open logs it', () => {
+  const { dir, file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const theirs = miniDocx('<w:p><w:r><w:t>written by another program</w:t></w:r></w:p>');
+  const during = (n) => { if (n === 2) fs.writeFileSync(file, theirs); return n <= 3; };
+  const { tries } = renameRefused('win32', 'EPERM', during, () => assert.throws(() => change(doc),
+    /^Error: edit is logged but the file could not be written \(file changed since open: open it again\): open the file again$/));
+  assert.equal(tries, 2, 'no try after the change was seen');
+  assert.deepEqual(fs.readFileSync(file), theirs, 'their save is not overwritten');
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store'], 'no temp file');
+  assert.equal(fs.existsSync(lockOf(file)), false);
+  bo.open(file, A);
+  assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'replace', 'outside', 'open']);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('rename 6: on Windows a list whose saves are each refused for a while waits about 1 s in all, not 1 s a save', () => {
+  const { dir, file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  let since = 0; // each save is refused for its first 300 ms: five of them need 1.5 s, more than the one wait there is
+  const eachForAWhile = () => { since ||= Date.now(); if (Date.now() - since < 300) return true; since = 0; return false; };
+  let error;
+  const { first } = renameRefused('win32', 'EPERM', eachForAWhile, () => assert.throws(() => bo.edit(doc, five(doc), A), (e) => { error = e.message; return true; }));
+  const ms = Date.now() - first;
+  assert.ok(ms >= 1000 && ms < 2000, `${ms} ms from the first refusal (another writer waits 2 s)`);
+  const said = /^([1-4]) of 5 edits were written, the rest were not: edit is logged but the file could not be written \(EPERM: refused, rename .*\): open the file again$/.exec(error);
+  assert.ok(said, error);
+  const k = Number(said[1]);
+  assert.deepEqual(written(file), [3, 4, 5, 6, 7].map((_, i) => i < k), `${k} written`);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store'], 'no temp file');
+  assert.equal(fs.existsSync(lockOf(file)), false);
+  bo.open(file, A);
+  assert.deepEqual(logLines(file).map((l) => l.op), ['open', ...Array(k + 1).fill('replace'), 'outside', 'open']);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+/** A child that holds `file` open for writing until a save of ours has been refused (`refused` exists), then saves `theirs` through that handle. */
+const SAVES = `
+import fs from 'node:fs';
+const [, file, theirs, ready, refused] = process.argv;
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const bytes = fs.readFileSync(theirs);
+const fd = fs.openSync(file, 'r+');
+fs.writeFileSync(ready, '');
+for (const end = Date.now() + 20000; !fs.existsSync(refused); sleep(2)) if (Date.now() > end) process.exit(1);
+fs.ftruncateSync(fd, 0);
+fs.writeSync(fd, bytes, 0, bytes.length, 0);
+sleep(100); // still open: a rename tried now is refused, so this save is there to be seen before one can land
+fs.closeSync(fd);
+`;
+const onlyWindows = { skip: process.platform !== 'win32' && 'only Windows refuses to replace a file that another process has open' };
+test('rename 7: another process saves through its open handle while our save is refused: its save stays', onlyWindows, async () => {
+  const { dir, file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const [theirs, ready, refused] = ['theirs', 'ready', 'refused'].map((n) => path.join(dir, n));
+  const bytes = miniDocx('<w:p><w:r><w:t>written by another program</w:t></w:r></w:p>');
+  fs.writeFileSync(theirs, bytes);
+  const child = spawn(process.execPath, ['--input-type=module', '-e', SAVES, file, theirs, ready, refused], { stdio: 'ignore' });
+  const done = new Promise((r) => child.on('close', r));
+  await until(() => fs.existsSync(ready), done);
+  const rename = fs.renameSync;
+  let refusals = 0; let error = 'the edit did not throw';
+  fs.renameSync = (a, b) => { try { return rename(a, b); } catch (e) { refusals += 1; fs.writeFileSync(refused, ''); throw e; } }; // only counts: nothing is faked
+  try { change(doc); } catch (e) { error = e.message; } finally { fs.renameSync = rename; fs.writeFileSync(refused, ''); }
+  assert.equal(await done, 0);
+  assert.ok(refusals >= 1, 'the rename was never refused: the case was not hit');
+  assert.deepEqual(fs.readFileSync(file), bytes, 'their save is not overwritten');
+  assert.equal(error, 'edit is logged but the file could not be written (file changed since open: open it again): open the file again');
+  bo.open(file, A);
+  assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'replace', 'outside', 'open']);
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 

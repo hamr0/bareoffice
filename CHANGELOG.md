@@ -89,7 +89,8 @@ The details are under Changed.
 ### Fixed
 
 - On Windows, a save blocked because another program has the document open for
-  a moment is tried again for up to a second, in place of failing at once.
+  a moment is tried again, in place of failing at once: for up to 1 second in
+  all for a list, and never over a change that program saved meanwhile.
 - A tab, line break or non-breaking hyphen deleted with Track Changes is no
   longer read as text, nor is a `<w:t>` inside `<w:del>`.
 - A `>` inside a quoted attribute value no longer leaks into the text or hides
