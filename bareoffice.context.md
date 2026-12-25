@@ -54,7 +54,7 @@ Eight tools with the library's names. No tool takes an actor, and an unknown arg
 |---|---|---|
 | `open` | `file` | `paragraphs` (count), `readOnly`, `outline` (at most 100: `chunk`, `addr`, `starts`), `note` when there are more, `loggedAs`; with Track Changes on also `trackChanges: true`, and `note` says edits wait for a person in Word |
 | `read` | `file`, `from?`, `to?` | `total`, `paragraphs` (`chunk`, `addr`, `text`), `next?` |
-| `find` | `file`, `text` | the hits, as `find` |
+| `find` | `file`, `text` | `total` (the number of paragraphs that contain `text`), `hits` (as `find`) |
 | `edit` | `file`, `edits` (1 to 50 of `op`, `chunk`, `text?`, `anchor?`) | `written` (count), `changed` (every added, changed or moved paragraph that still exists, in document order: `chunk`, `addr`, `starts`), `loggedAs`; with Track Changes on a deleted paragraph is there too, `starts` empty and `struckOut: true`, and `note` says the edits wait for a person in Word |
 | `cite` | `file`, `chunk`, `quote` | the citation |
 | `checkCite` | `citation` | `ok` |

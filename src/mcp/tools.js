@@ -93,9 +93,12 @@ export function createTools({ actor, folder }, docs = new Map()) {
     },
     {
       name: 'find',
-      description: `Find the paragraphs of an open document that contain some words (exact, case-sensitive). ${UNTRUSTED}`,
+      description: `Find the paragraphs of an open document that contain some words (exact, case-sensitive). "total" is the number of paragraphs that contain them. ${UNTRUSTED}`,
       inputSchema: obj({ file: str, text: str }, ['file', 'text']),
-      run: ({ file, text }) => find(handle(file), text),
+      run: ({ file, text }) => {
+        const hits = find(handle(file), text);
+        return { total: hits.length, hits };
+      },
     },
     {
       name: 'edit',

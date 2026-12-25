@@ -328,7 +328,7 @@ test('an insert next to a marked paragraph copies its look, never its mark', () 
 });
 
 // ---------------------------------------------------------------- what waits, and what is refused
-const WAITS = /the paragraph has a change waiting to be accepted or rejected in Word: edit refused; other paragraphs can be edited/;
+const WAITS = /the paragraph has an earlier tracked change made by bareoffice, waiting to be accepted or rejected in Word: edit refused; other paragraphs can be edited/;
 
 test('a paragraph with a mark of ours waits: no replace, delete or move; others stay open; a list is refused whole', () => {
   const body = () => lines('a', 'b', 'c', 'd', 'e');
@@ -338,7 +338,7 @@ test('a paragraph with a mark of ours waits: no replace, delete or move; others 
     const marked = id(d, n);
     const open = d.ids.map((x) => x.id).filter((x) => x !== marked);
     for (const op of [rep(marked, 'zz'), del(marked)]) refused(file, () => bo.edit(d, op, A), WAITS);
-    refused(file, () => bo.edit(d, [rep(open[3], 'ok'), rep(marked, 'zz')], A), /edit 2 of 2: the paragraph has a change waiting/);
+    refused(file, () => bo.edit(d, [rep(open[3], 'ok'), rep(marked, 'zz')], A), /edit 2 of 2: the paragraph has an earlier tracked change made by bareoffice/);
     bo.edit(d, rep(open[3], 'D'), A); // the handle still works
     bo.edit(d, after(marked, 'anchor is fine'), A);
   }
@@ -346,7 +346,7 @@ test('a paragraph with a mark of ours waits: no replace, delete or move; others 
 
 test('two edits in one list on one paragraph: the second is refused and nothing is written', () => {
   const { d, file } = start(lines('a', 'b', 'c'));
-  refused(file, () => bo.edit(d, [rep(id(d, 0), 'A'), rep(id(d, 0), 'AA')], A), /edit 2 of 2: the paragraph has a change waiting/);
+  refused(file, () => bo.edit(d, [rep(id(d, 0), 'A'), rep(id(d, 0), 'AA')], A), /edit 2 of 2: the paragraph has an earlier tracked change made by bareoffice/);
   refused(file, () => bo.edit(d, [rep(id(d, 0), 'A'), del(id(d, 0))], A), WAITS);
 });
 

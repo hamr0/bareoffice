@@ -173,6 +173,16 @@ describe('mcp', { concurrency: true, timeout: 180_000 }, () => {
     assert.match(edit.description, / In a replace, the words left unchanged keep their look \(bold, colour, size\)\. /);
   });
 
+  test('find answers with the hits and their number: a paragraph counts once', () => {
+    const b = box(docx('one fee, two fee', 'nothing here', 'the fee'));
+    at(b, () => {
+      const tools = Object.fromEntries(createTools({ actor: 'agent' }).map((t) => [t.name, t.run]));
+      const [one, , three] = tools.open({ file: b.file }).outline.map((o) => o.chunk);
+      assert.deepEqual(tools.find({ file: b.file, text: 'fee' }), { total: 2, hits: [{ chunk: one, addr: 'p:1', at: 4 }, { chunk: three, addr: 'p:3', at: 4 }] });
+      assert.deepEqual(tools.find({ file: b.file, text: 'Fee' }), { total: 0, hits: [] });
+    });
+  });
+
   test('Track Changes on: open and edit say so, and a struck-out paragraph is in "changed"', () => {
     const settings = [{ name: 'word/settings.xml', data: Buffer.from('<w:settings><w:trackRevisions/></w:settings>') }];
     const b = box(miniDocx(LINES.map(P).join(''), {}, settings));
@@ -185,7 +195,7 @@ describe('mcp', { concurrency: true, timeout: 180_000 }, () => {
       const done = tools.edit({ file: b.file, edits: [replace(one, 'Alpha line 1.'), { op: 'delete', chunk: two }] });
       assert.equal(done.note, 'These edits were written as tracked changes and now wait for a person to accept or reject them in Word. Tell the user so.');
       assert.deepEqual(done.changed, [{ chunk: one, addr: 'p:1', starts: 'Alpha line 1.' }, { chunk: two, addr: 'p:2', starts: '', struckOut: true }]);
-      assert.throws(() => tools.edit({ file: b.file, edits: [replace(two, 'x')] }), /change waiting to be accepted or rejected/);
+      assert.throws(() => tools.edit({ file: b.file, edits: [replace(two, 'x')] }), { message: 'edit 1 of 1: the paragraph has an earlier tracked change made by bareoffice, waiting to be accepted or rejected in Word: edit refused; other paragraphs can be edited' });
     });
   });
 
@@ -204,7 +214,7 @@ describe('mcp', { concurrency: true, timeout: 180_000 }, () => {
     const opened = await s.ok('open', { file });
     assert.deepEqual([opened.paragraphs, opened.readOnly, opened.loggedAs, opened.note], [3, false, 'hostile', undefined]);
     assert.deepEqual(opened.outline.map((o) => [o.addr, o.starts]), LINES.map((t, i) => [`p:${i + 1}`, t]));
-    const [hit] = await s.ok('find', { file, text: 'Bravo' });
+    const { hits: [hit] } = await s.ok('find', { file, text: 'Bravo' });
     const citation = await s.ok('cite', { file, chunk: hit.chunk, quote: 'line two' });
     assert.deepEqual(await s.ok('checkCite', { citation }), { ok: true });
     assert.deepEqual(await s.ok('checkCite', { citation: { ...citation, quote: 'line six' } }), { ok: false });
@@ -314,7 +324,7 @@ describe('mcp', { concurrency: true, timeout: 180_000 }, () => {
     const first = await s.ok('read', { file });
     assert.deepEqual([first.paragraphs.length, first.next, first.total], [1, 2, 3]);
     assert.equal((await s.ok('read', { file, from: 2 })).paragraphs[0].text, big);
-    assert.equal((await s.ok('find', { file, text: big })).length, 1);
+    assert.equal((await s.ok('find', { file, text: big })).total, 1);
   }, { changed: true, preload: limits(60_000) })); // the limit is not the point, and a busy machine can take long over 1 MB
 
   test('a list of edits with one bad one writes nothing', () => session(async ({ s, b, file, ids }) => {

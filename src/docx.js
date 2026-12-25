@@ -61,7 +61,7 @@ const W_ID = /\sw:id\s*=\s*(?:"([^"]*)"|'([^']*)')/;
 const OURS = ' (bareoffice)';
 const AUTHOR = /\sw:author\s*=\s*(?:"([^"]*)"|'([^']*)')/;
 const HOLDS_MARKS = new Set(['w:p', 'w:hyperlink', 'w:smartTag', 'w:sdtContent']);
-const WAITS = 'the paragraph has a change waiting to be accepted or rejected in Word: edit refused; other paragraphs can be edited';
+const WAITS = 'the paragraph has an earlier tracked change made by bareoffice, waiting to be accepted or rejected in Word: edit refused; other paragraphs can be edited';
 const JOINS = 'the new place follows a paragraph whose end is a change waiting to be accepted or rejected in Word, and rejecting it would join the two: refused; choose another place';
 const STRUCK_ABOVE = 'the paragraph above is struck out and waits to be accepted or rejected in Word, and no paragraph follows this one: refused';
 const IN_WORD = 'Track Changes is on:';
