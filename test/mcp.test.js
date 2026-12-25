@@ -586,7 +586,7 @@ fs.appendFileSync = (f, ...a) => { if (held) wait(1000); return append(f, ...a);
 ${LIMITS(2000, 60_000)}`);
     const s = await server(b, { preload }).start();
     assert.equal((await s.ok('open', { file: b.file })).paragraphs, 3);
-    assert.match(s.stderr(), /unzipped while locked/);
+    await said(s, 'unzipped while locked'); // stderr is another pipe: it may come in after the answer
     assert.deepEqual(at(b, () => logLines(b.file)).map((l) => l.op), ['open']);
     assert.deepEqual(verified(b), { ok: true, problems: [] });
     noLeftovers(b);
@@ -816,11 +816,12 @@ if (!isMainThread) {
   console.log('printed by a worker');
   process.stdout.write('written by a worker\\n');
   const read = fs.readFileSync;
-  fs.readFileSync = (f, ...a) => { if (String(f).endsWith('oom.docx')) for (const all = [];;) all.push(new Array(10000).fill(1)); return read(f, ...a); };
+  fs.readFileSync = (f, ...a) => { if (String(f).endsWith('oom.docx')) for (const all = [];;) all.push([1, 2, 3, 4, 5, 6, 7, 8]); return read(f, ...a); };
   const rename = fs.renameSync;
   fs.renameSync = (a, z) => { rename(a, z); if (z === process.env.TARGET) process.exit(7); };
-}`);
-    // a small heap, the workers' too, so that running out of it is quick
+} else globalThis.bareofficeTestLimitMs = 120_000; // filling the heap can take over 10 s on a busy machine`);
+    // a small heap, the workers' too, so that running out of it is quick. It is filled with small arrays: with large ones,
+    // Node 24 now and then aborts the whole process ("Reached heap limit") where it should end the worker
     const s = await server(b, { preload, env: { TARGET: b.file, NODE_OPTIONS: '--max-old-space-size=64' } }).start();
     const ids = await s.open(b.file);
     const theirs = await s.open(other);
@@ -941,8 +942,13 @@ Array.prototype.findIndex = function (...a) { if (this[0]?.h) throw new TypeErro
 
   test('killed between the ledger line and the file write: the next open heals it', async () => {
     const b = box();
-    const s = await server(b, { preload: hook(`const rename = fs.renameSync;
-fs.renameSync = (a, z) => { if (z === process.env.TARGET) process.kill(process.pid, 'SIGKILL'); return rename(a, z); };`), env: { TARGET: b.file } }).start();
+    // the signal can take effect a little later, so the worker goes no further; bounded, so that it cannot hang
+    const s = await server(b, { preload: hook(`${HOLD}
+const rename = fs.renameSync;
+fs.renameSync = (a, z) => {
+  if (z === process.env.TARGET) { process.kill(process.pid, 'SIGKILL'); hold(30_000); throw new Error('the kill did not end the process'); }
+  return rename(a, z);
+};`), env: { TARGET: b.file } }).start();
     const ids = await s.open(b.file);
     const was = sha(fs.readFileSync(b.file));
     const r = await s.call('edit', { file: b.file, edits: [replace(ids[0], 'never lands.')] });

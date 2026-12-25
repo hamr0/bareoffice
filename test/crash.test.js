@@ -504,6 +504,9 @@ fs.renameSync = (a, b) => {
   if (n < Number(k)) return rename(a, b);
   if (when === 'after') rename(a, b);
   process.kill(process.pid, 'SIGKILL');
+  // the signal can take effect a little later, so this thread goes no further; bounded, so that it cannot hang
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
+  throw new Error('the kill did not end the process');
 };
 bo.edit(doc, [3, 4, 5, 6, 7].map((i) => ({ op: 'replace', chunk: doc.ids[i].id, text: 'list edit ' + i })), { actor: 'agent:child' });
 `;
@@ -564,10 +567,12 @@ test('rename 2: on Windows a save refused for good fails after about 1 s with th
   const { dir, file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
   const before = fs.readFileSync(file);
+  const t0 = Date.now();
   const { tries, first } = renameRefused('win32', 'EPERM', Infinity, () => assert.throws(() => change(doc),
     /^Error: edit is logged but the file could not be written \(EPERM: refused, rename .*\): open the file again$/));
-  const ms = Date.now() - first;
-  assert.ok(tries > 1 && ms >= 900 && ms < 2000, `${tries} tries in ${ms} ms`);
+  const end = Date.now();
+  // at least 1 s, counted from before the edit; under 2 s, counted from the first try, so that working the edit out is not in it
+  assert.ok(tries > 1 && end - t0 >= 1000 && end - first < 2000, `${tries} tries in ${end - first} ms, ${end - t0} ms in all`);
   assert.deepEqual(fs.readFileSync(file), before);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store']);
   assert.equal(fs.existsSync(lockOf(file)), false);
@@ -578,7 +583,9 @@ test('rename 2: on Windows a save refused for good fails after about 1 s with th
 });
 
 test('rename 3: the save is tried exactly once on another system, and on Windows for another error', () => {
-  for (const [platform, code] of [['linux', 'EPERM'], ['darwin', 'EACCES'], ['linux', 'EBUSY'], ['win32', 'ENOSPC']]) {
+  // another system is faked only where the real one is not Windows: there, a path cannot be resolved under it (EINVAL)
+  const others = process.platform === 'win32' ? [] : [['linux', 'EPERM'], ['darwin', 'EACCES'], ['linux', 'EBUSY']];
+  for (const [platform, code] of [...others, ['win32', 'ENOSPC']]) {
     const { dir, file } = sandbox(fixture('fixture'));
     const doc = bo.open(file, A);
     const { tries } = renameRefused(platform, code, Infinity, () => assert.throws(() => change(doc), new RegExp(`could not be written \\(${code}: `)));
