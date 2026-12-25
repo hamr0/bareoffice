@@ -173,6 +173,33 @@ describe('mcp', { concurrency: true, timeout: 180_000 }, () => {
     assert.match(edit.description, / In a replace, the words left unchanged keep their look \(bold, colour, size\)\. /);
   });
 
+  test('Track Changes on: open and edit say so, and a struck-out paragraph is in "changed"', () => {
+    const settings = [{ name: 'word/settings.xml', data: Buffer.from('<w:settings><w:trackRevisions/></w:settings>') }];
+    const b = box(miniDocx(LINES.map(P).join(''), {}, settings));
+    at(b, () => {
+      const tools = Object.fromEntries(createTools({ actor: 'agent' }).map((t) => [t.name, t.run]));
+      const opened = tools.open({ file: b.file });
+      assert.equal(opened.trackChanges, true);
+      assert.equal(opened.note, 'Track Changes is on in this document: edits are made as tracked changes and wait until a person accepts or rejects them in Word.');
+      const [one, two] = opened.outline.map((o) => o.chunk);
+      const done = tools.edit({ file: b.file, edits: [replace(one, 'Alpha line 1.'), { op: 'delete', chunk: two }] });
+      assert.equal(done.note, 'These edits were written as tracked changes and now wait for a person to accept or reject them in Word. Tell the user so.');
+      assert.deepEqual(done.changed, [{ chunk: one, addr: 'p:1', starts: 'Alpha line 1.' }, { chunk: two, addr: 'p:2', starts: '', struckOut: true }]);
+      assert.throws(() => tools.edit({ file: b.file, edits: [replace(two, 'x')] }), /change waiting to be accepted or rejected/);
+    });
+  });
+
+  test('Track Changes off: nothing new in the answers of open and edit', () => {
+    const b = box();
+    at(b, () => {
+      const tools = Object.fromEntries(createTools({ actor: 'agent' }).map((t) => [t.name, t.run]));
+      const opened = tools.open({ file: b.file });
+      assert.deepEqual(Object.keys(opened), ['paragraphs', 'readOnly', 'outline', 'loggedAs']);
+      const done = tools.edit({ file: b.file, edits: [{ op: 'delete', chunk: opened.outline[1].chunk }] });
+      assert.deepEqual(done, { written: 1, changed: [], loggedAs: 'agent' });
+    });
+  });
+
   test('a plain job: open, find, cite, check the quote, edit, verify, history, all under the start-up name', () => session(async ({ s, file, b }) => {
     const opened = await s.ok('open', { file });
     assert.deepEqual([opened.paragraphs, opened.readOnly, opened.loggedAs, opened.note], [3, false, 'hostile', undefined]);

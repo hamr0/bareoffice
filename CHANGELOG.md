@@ -2,8 +2,22 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **With Track Changes switched on in the document, edits are Word tracked
+  changes** by `<actor> (bareoffice)`, for a person to accept or reject:
+  `replace` marks the changed words, inserts mark the new paragraph, `delete`
+  strikes the paragraph out (it stays and reads as empty), moves are refused.
+  A paragraph with a change waiting cannot be edited again until then. `Doc`
+  has `trackChanges`; the MCP `open` and `edit` answers say so.
+- bareoffice's own tracked changes no longer block edits of other paragraphs.
+  Anyone else's still block every edit.
+
 ### Fixed
 
+- A tab, line break or non-breaking hyphen deleted with Track Changes is no
+  longer read as text. A ledger made while such a one was open no longer
+  matches its document: move it away and `open` again.
 - `history` and `open` on a log line that is JSON but not a ledger line say
   which line it is and to run `verify`, not a `TypeError`.
 - A document with a character reference beyond Unicode (`&#x110000;` and up) is

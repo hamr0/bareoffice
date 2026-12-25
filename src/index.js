@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { sha, rootOf, proveChunk, checkProof } from './merkle.js';
 import { guardPath, checkActor, isBug } from './guard.js';
 import { entryData, replaceEntry } from './zip.js';
-import { DOC_XML, loadDocx, paragraphs, soundTags, replaceText, insertAfter, insertBefore, moveParagraph, deleteParagraph } from './docx.js';
+import { DOC_XML, loadDocx, paragraphs, soundTags, replaceText, insertAfter, insertBefore, moveParagraph, deleteParagraph, splice, tracksChanges } from './docx.js';
 import { newId, diff, applyChanges, replay } from './chunks.js';
 import {
   writeAtomic, tempName, publicKey, signingKey, ledgerPath, readLedger, repairTornTail, appendLine, withLock, textMap, findText,
@@ -58,11 +58,13 @@ export function open(file, { actor } = /** @type {any} */ ({})) {
     const buf = readDocFile(real);
     const { zip, paras, hs } = loadDocx(buf);
     const readOnly = isMacro(zip, real);
+    let trackChanges = false;
+    try { trackChanges = tracksChanges(zip); } catch { /* reading goes on; `edit` asks again and refuses with the reason */ }
     const fileHash = sha(buf);
     repairTornTail(ledger);
     const lines = readLines(ledger);
     /** @type {Doc} */
-    const doc = { path: real, ledger, fileHash, ids: [], readOnly };
+    const doc = { path: real, ledger, fileHash, ids: [], readOnly, trackChanges };
     if (!lines.length) {
       doc.ids = hs.map((h) => ({ id: newId(), h }));
       const root = rootOf(doc.ids);
@@ -100,16 +102,14 @@ function assertFresh(/** @type {Doc} */ doc) {
   return buf;
 }
 
-/** `xml` with each [from, to, new xml] of `cuts` made; they come in rising order and none reaches into the next. */
-const splice = (/** @type {string} */ xml, /** @type {[number, number, string][]} */ cuts) => cuts.reduceRight((s, [from, to, put]) => s.slice(0, from) + put + s.slice(to), xml);
-
 /**
  * One op worked out on `state`: the next state, what its ledger line says, and the `cuts` of `state.xml` that make it (the
  * target paragraph; for a move, where it was and where it goes). No side effects; throws the refusal.
  * @param {{xml: string, paras: import('./docx.js').Para[], ids: import('./types.js').Chunk[]}} state
  * @param {Op} op
+ * @param {{author: string, date: string}} [by] set when Track Changes is on: the edit is written as marks by this author (D44)
  */
-function applyOp({ xml, paras, ids }, op) {
+function applyOp({ xml, paras, ids }, op, by) {
   let target = ''; // the XML of the paragraph the op points at: nothing outside it is removed
   let from = 0;
   let to = 0;
@@ -130,15 +130,16 @@ function applyOp({ xml, paras, ids }, op) {
   /** @type {{spot: number, start: number}|undefined} */ let moved; // moves only: the new index, and where its XML then starts
   const old = (/** @type {number} */ i) => `sha256:${ids[i].h}`;
   const move = op.op === 'moveAfter' || op.op === 'moveBefore';
+  if (move && by) throw new Error('Track Changes is on: move it in Word');
   if (!move && /** @type {any} */ (op).anchor !== undefined) throw new Error(`"anchor" is only for moveAfter and moveBefore, not ${op.op}`);
   if (op.op === 'replace') {
     const i = at(op.chunk);
-    next = replaceText(xml, paras[i], op.text);
+    next = replaceText(xml, paras[i], op.text, by);
     changes = [{ chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: `sha256:${sha(op.text)}` }];
     texts = [paras[i].text, op.text];
   } else if (op.op === 'insertAfter' || op.op === 'insertBefore') {
     const i = at(op.chunk);
-    next = (op.op === 'insertAfter' ? insertAfter : insertBefore)(xml, paras[i], op.text);
+    next = (op.op === 'insertAfter' ? insertAfter : insertBefore)(xml, paras[i], op.text, by);
     let spot = i; // where the new paragraph lands: after `i` means after the paragraphs inside it (a text box) too
     if (op.op === 'insertAfter') do spot += 1; while (spot < paras.length && paras[spot].start < paras[i].end);
     changes = [{ chunk: newId(), addr: `p:${spot + 1}`, before: null, after: `sha256:${sha(op.text)}` }];
@@ -146,9 +147,10 @@ function applyOp({ xml, paras, ids }, op) {
     anchor = op.chunk;
   } else if (op.op === 'delete') {
     const i = at(op.chunk);
-    next = deleteParagraph(xml, paras[i]);
-    changes = [{ chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: null }];
-    texts = [paras[i].text];
+    next = deleteParagraph(xml, paras[i], by);
+    // struck out, the paragraph stays in the file and reads as empty: the same chunk, with no words now
+    changes = [{ chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: by ? `sha256:${sha('')}` : null }];
+    texts = by ? [paras[i].text, ''] : [paras[i].text];
   } else if (op.op === 'moveAfter' || op.op === 'moveBefore') {
     if (/** @type {any} */ (op).text !== undefined) throw new Error(`${op.op} takes no "text": the paragraph moves as it is`);
     if (op.anchor === undefined) throw new Error(`${op.op} needs "anchor", the chunk ID to put the paragraph next to`);
@@ -188,8 +190,8 @@ function applyOp({ xml, paras, ids }, op) {
  * line, then the file (atomic). The line is the intent; if the file never follows, the next open() logs the difference as `outside`.
  * Each op gets its own ledger line. In one list, two `insertAfter` on the same chunk (or two `moveAfter` on the same anchor) land
  * in reverse order, because each goes right after that chunk; and an op cannot point at a paragraph inserted earlier in the same list, as its ID is not known yet.
- * @when You must change the document: replace, insertAfter, insertBefore, delete, moveAfter or moveBefore chunks, found by their IDs. Reorder with a move (`{op: 'moveAfter', chunk, anchor}`): the chunk keeps its ID, history and look. Give a list to make several changes that are all checked before any is written. Only the touched paragraphs' XML changes; a moved one goes over byte for byte.
- * @fails A refusal changes neither the file nor the ledger (nor the handle), for a list too: one bad op refuses them all, and the message names it (`edit 3 of 5: ...`). Refused: an empty list, a bad actor, a macro-enabled file, an unknown chunk (also one deleted earlier in the list) or op, an edit that changes nothing, a file changed since open (open it again). Every op, when the document has tracked changes not yet accepted or rejected (settle them in Word), when the chunk is in a text box that Word saved twice, or when word/document.xml has, or would get, broken tags (nesting, attributes; this is not XML validation) or holds markup with no end ('broken markup in word/document.xml'). moveAfter and moveBefore, when "anchor" is missing or "text" is given (and "anchor" on any other op is refused), when the paragraph or the anchor is not directly in the body (table, text box, content control), when the paragraph holds anything but typed text and its look (no section break), tabs, line breaks, non-breaking hyphens, links, and bookmarks that begin and end in it (the message names the element found: move it in Word), when the paragraph is part of a field that spans paragraphs or would land inside one, when it keeps two tables apart or is the last paragraph after a table, and when it is already in that place. replace compares the old and new text word by word and checks each separate change on its own: all are made or none. replace, when a change touches text that is not plain typed text (a field, a form box or other content control that is not a mere wrapper, a symbol or emoji saved twice, ruby, anything unknown; words around it can be changed), when one change would reach across something that is not text (a check box, footnote mark, picture, symbol or equation; comments and bookmarks may be crossed) or add words exactly at one with typed text on both sides (such things are not in the text `find` sees: a non-breaking hyphen is, as "-"), when it would remove a tab, line break or non-breaking hyphen already there (or move one), or when the paragraph holds a text box. replace, insertAfter and insertBefore, when the new text holds a line break (a tab may be written). insertAfter and insertBefore, when the new paragraph would land inside a field that spans paragraphs or inside such a content control. delete, when the paragraph is part of such a field or control, holds a form piece (a content control that is not a mere wrapper, other than a citation, or an old-style form field, in a text box inside it too: remove the paragraph in Word), a section break or a text box, or is the last one a table cell or text box needs. The write lock is held only while writing, so a refusal for the content of an edit does not wait for it, and a long list does not keep others out while it is worked out. Also throws 'ledger is busy' (another process held the write lock for over 2 seconds: try again), 'ledger moved on since this document was opened' (open again: another process wrote meanwhile, also while this list was being worked out; nothing was written), and when the file cannot be written after the ledger line (open again). If something fails while a list is being written (another program changed the file, a write failed), the ops before it stay written: the message says how many ('2 of 5 edits were written, the rest were not: ...') and the handle matches them.
+ * @when You must change the document: replace, insertAfter, insertBefore, delete, moveAfter or moveBefore chunks, found by their IDs. Reorder with a move (`{op: 'moveAfter', chunk, anchor}`): the chunk keeps its ID, history and look. Give a list to make several changes that are all checked before any is written. Only the touched paragraphs' XML changes; a moved one goes over byte for byte. With Track Changes switched on in the document (`doc.trackChanges`), edits are written as Word tracked changes by `<actor> (bareoffice)` and wait until a person accepts or rejects them in Word: a deleted paragraph stays, struck out, and reads as empty.
+ * @fails A refusal changes neither the file nor the ledger (nor the handle), for a list too: one bad op refuses them all, and the message names it (`edit 3 of 5: ...`). Refused: an empty list, a bad actor, a macro-enabled file, an unknown chunk (also one deleted earlier in the list) or op, an edit that changes nothing, a file changed since open (open it again). Every op, when the document has tracked changes by anyone else, not yet accepted or rejected (settle them in Word; bareoffice's own are the insertions and deletions whose author ends in ' (bareoffice)'), when the chunk is in a text box that Word saved twice, when word/settings.xml cannot be read, or when word/document.xml has, or would get, broken tags (nesting, attributes; this is not XML validation) or holds markup with no end ('broken markup in word/document.xml'). moveAfter and moveBefore, when "anchor" is missing or "text" is given (and "anchor" on any other op is refused), when the paragraph or the anchor is not directly in the body (table, text box, content control), when the paragraph holds anything but typed text and its look (no section break), tabs, line breaks, non-breaking hyphens, links, and bookmarks that begin and end in it (the message names the element found: move it in Word), when the paragraph is part of a field that spans paragraphs or would land inside one, when it keeps two tables apart or is the last paragraph after a table, and when it is already in that place. replace compares the old and new text word by word and checks each separate change on its own: all are made or none. replace, when a change touches text that is not plain typed text (a field, a form box or other content control that is not a mere wrapper, a symbol or emoji saved twice, ruby, anything unknown; words around it can be changed), when one change would reach across something that is not text (a check box, footnote mark, picture, symbol or equation; comments and bookmarks may be crossed) or add words exactly at one with typed text on both sides (such things are not in the text `find` sees: a non-breaking hyphen is, as "-"), when it would remove a tab, line break or non-breaking hyphen already there (or move one), or when the paragraph holds a text box. replace, insertAfter and insertBefore, when the new text holds a line break (a tab may be written). insertAfter and insertBefore, when the new paragraph would land inside a field that spans paragraphs or inside such a content control. delete, when the paragraph is part of such a field or control, holds a form piece (a content control that is not a mere wrapper, other than a citation, or an old-style form field, in a text box inside it too: remove the paragraph in Word), a section break or a text box, or is the last one a table cell or text box needs. replace, delete and moves of a paragraph that holds a tracked change of bareoffice's own, on its words or its paragraph mark ('the paragraph has a change waiting': other paragraphs can be edited, and it may still be the anchor of an insert); so a second op on the same paragraph in one list, with Track Changes on. With Track Changes on: moveAfter and moveBefore always ('Track Changes is on: move it in Word'); an insert unless a paragraph follows it in the same body, cell or box, or it goes after the last paragraph of the body; delete unless a paragraph follows in the same body, cell or box, or when the paragraph holds anything but typed text and its look, tabs, line breaks, non-breaking hyphens, links, and bookmarks that begin and end in it (a field, picture, footnote mark, comment, content control and the like: do it in Word); an actor name with a character XML cannot hold. With Track Changes off and changes of bareoffice's still open: an insert or move to a place where rejecting them would join other words to the new paragraph, and delete or move of the last paragraph of a cell, box or body under a struck-out one. The write lock is held only while writing, so a refusal for the content of an edit does not wait for it, and a long list does not keep others out while it is worked out. Also throws 'ledger is busy' (another process held the write lock for over 2 seconds: try again), 'ledger moved on since this document was opened' (open again: another process wrote meanwhile, also while this list was being worked out; nothing was written), and when the file cannot be written after the ledger line (open again). If something fails while a list is being written (another program changed the file, a write failed), the ops before it stay written: the message says how many ('2 of 5 edits were written, the rest were not: ...') and the handle matches them.
  * @param {Doc} doc
  * @param {Op|Op[]} ops
  * @param {{actor: string}} opts
@@ -211,10 +213,11 @@ export function edit(doc, ops, { actor } = /** @type {any} */ ({})) {
   const { zip, xml, paras } = loadDocx(assertFresh(doc));
   // First every op, in memory. Kept per op: only its own piece of XML.
   let state = { xml, paras, ids: doc.ids };
+  const by = tracksChanges(zip) ? { author: actor, date: new Date().toISOString().replace(/\.\d+Z$/, 'Z') } : undefined;
   let root = rootOf(state.ids); // one root per edit: each one's root_after is the next one's root_before
   const plan = list.map((op, n) => {
     let made;
-    try { made = applyOp(state, op); } catch (e) {
+    try { made = applyOp(state, op, by); } catch (e) {
       if (!many || isBug(e)) throw e;
       throw new Error(`edit ${n + 1} of ${list.length}: ${/** @type {Error} */ (e).message}`);
     }

@@ -42,6 +42,7 @@
  * @property {string} fileHash sha256 hex of the file as last seen
  * @property {Chunk[]} ids the chunks, in document order
  * @property {boolean} readOnly macro-enabled file: readable, edits refused
+ * @property {boolean} trackChanges Track Changes is switched on in the document: edits are written as tracked changes, which wait for a person in Word
  */
 
 /**

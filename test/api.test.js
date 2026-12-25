@@ -803,3 +803,19 @@ test('a ledger made by 0.1.0 verifies and takes new lines, and 0.1.0 verifies on
   assert.deepEqual(old.verify(file), { ok: true, problems: [] });
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
+
+test('a ledger made by 0.1.0 is continued with tracked edits', { skip: !OLD && 'no v0.1.0 tag here' }, async () => {
+  const dir = tmp();
+  for (const f of OLD) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), git(['show', `v0.1.0:${f}`])); }
+  const old = await import(pathToFileURL(path.join(dir, 'src', 'index.js')).href);
+  const settings = [{ name: 'word/settings.xml', data: Buffer.from('<w:settings><w:trackRevisions/></w:settings>') }];
+  const { file } = sandbox(miniDocx(['one', 'two', 'three'].map(ind).join(''), {}, settings));
+  const first = old.open(file, A);
+  old.edit(first, { op: 'replace', chunk: first.ids[0].id, text: 'by 0.1.0' }, A);
+  const doc = bo.open(file, A);
+  assert.deepEqual(doc.ids, first.ids);
+  bo.edit(doc, [{ op: 'replace', chunk: doc.ids[0].id, text: 'tracked' }, { op: 'delete', chunk: doc.ids[1].id }], A);
+  assert.deepEqual(bo.history(file).map((e) => e.op), ['open', 'replace', 'open', 'replace', 'delete']);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  assert.deepEqual(old.verify(file), { ok: true, problems: [] });
+});

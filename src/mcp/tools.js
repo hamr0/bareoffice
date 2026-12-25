@@ -69,10 +69,14 @@ export function createTools({ actor, folder }, docs = new Map()) {
       run: ({ file }) => {
         const d = open(resolve(file), who);
         docs.set(d.path, d);
+        const notes = [
+          ...(d.trackChanges ? ['Track Changes is on in this document: edits are made as tracked changes and wait until a person accepts or rejects them in Word.'] : []),
+          ...(d.ids.length > OUTLINE_MAX ? [`outline stops at ${OUTLINE_MAX}; use read for the rest`] : []),
+        ];
         return {
-          paragraphs: d.ids.length, readOnly: d.readOnly,
+          paragraphs: d.ids.length, readOnly: d.readOnly, ...(d.trackChanges ? { trackChanges: true } : {}),
           outline: read(d, 1, OUTLINE_MAX).map((p) => ({ chunk: p.chunk, addr: p.addr, starts: p.text.slice(0, 60) })),
-          ...(d.ids.length > OUTLINE_MAX ? { note: `outline stops at ${OUTLINE_MAX}; use read for the rest` } : {}),
+          ...(notes.length ? { note: notes.join(' ') } : {}),
           loggedAs: actor,
         };
       },
@@ -103,15 +107,18 @@ export function createTools({ actor, folder }, docs = new Map()) {
       run: ({ file, edits }) => {
         const d = handle(file);
         const had = new Set(d.ids.map((x) => x.id));
-        const touched = new Set(edits.filter((e) => e.op === 'replace' || e.op.startsWith('move')).map((e) => e.chunk));
+        // with Track Changes on, a deleted paragraph stays, struck out: it is in the answer too
+        const struck = new Set(d.trackChanges ? edits.filter((e) => e.op === 'delete').map((e) => e.chunk) : []);
+        const touched = new Set([...struck, ...edits.filter((e) => e.op === 'replace' || e.op.startsWith('move')).map((e) => e.chunk)]);
         // a moved paragraph's words are not in the edits: read before anything is written
         const was = edits.some((e) => e.op.startsWith('move')) ? read(d).map((p) => p.text) : [];
         edit(d, edits, who);
         // Written. The answer comes from the handle and what was at hand before: the file is not read again, so nothing that
         // happens to it now can turn a written edit into an error.
-        const texts = new Map([...was, ...edits.flatMap((e) => (typeof e.text === 'string' ? [e.text] : []))].map((t) => [sha(t), t]));
-        const changed = d.ids.flatMap((x, i) => (had.has(x.id) && !touched.has(x.id) ? [] : [{ chunk: x.id, addr: `p:${i + 1}`, starts: texts.get(x.h).slice(0, 60) }]));
-        return { written: edits.length, changed, loggedAs: actor };
+        const texts = new Map(['', ...was, ...edits.flatMap((e) => (typeof e.text === 'string' ? [e.text] : []))].map((t) => [sha(t), t]));
+        const changed = d.ids.flatMap((x, i) => (had.has(x.id) && !touched.has(x.id) ? [] : [{ chunk: x.id, addr: `p:${i + 1}`, starts: texts.get(x.h).slice(0, 60), ...(struck.has(x.id) ? { struckOut: true } : {}) }]));
+        const note = 'These edits were written as tracked changes and now wait for a person to accept or reject them in Word. Tell the user so.';
+        return { written: edits.length, changed, loggedAs: actor, ...(d.trackChanges ? { note } : {}) };
       },
     },
     {

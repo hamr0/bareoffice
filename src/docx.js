@@ -22,8 +22,9 @@ const decode = (s) => s.replace(ENTITY, (_, e) => {
 const encode = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // Paragraphs, table cells, text box contents and nested tables, in one pass. `<w:tc(?=[\s>/])` does not match <w:tcPr>, nor <w:tbl...> <w:tblPr>.
-// Also <mc:AlternateContent> and its branches, and <w:moveFrom> (moved away). Their `[^<>]*` never swallows a tag after them.
-const TAG = /<w:p(?=[\s>/])[^>]*?(\/?)>|<\/w:p>|<w:tc(?=[\s>/])[^>]*>|<\/w:tc>|<w:tbl(?=[\s>/])[^>]*>|<w:txbxContent(?=[\s>/])[^>]*>|<\/w:txbxContent>|<mc:AlternateContent(?=[\s>/])[^<>]*>|<\/mc:AlternateContent>|<mc:(?:Choice|Fallback)(?=[\s>/])|<w:moveFrom(?=[\s>/])[^<>]*>|<\/w:moveFrom>/g;
+// Also <mc:AlternateContent> and its branches, and what is not read: <w:moveFrom> (moved away) and <w:del> (deleted). The
+// patterns for these never swallow a tag after them; a `>` inside a quoted value does not end a <w:del> (its author may hold one).
+const TAG = /<w:p(?=[\s>/])[^>]*?(\/?)>|<\/w:p>|<w:tc(?=[\s>/])[^>]*>|<\/w:tc>|<w:tbl(?=[\s>/])[^>]*>|<w:txbxContent(?=[\s>/])[^>]*>|<\/w:txbxContent>|<mc:AlternateContent(?=[\s>/])[^<>]*>|<\/mc:AlternateContent>|<mc:(?:Choice|Fallback)(?=[\s>/])|<w:(?:del|moveFrom)(?=[\s>/])(?:[^<>"']|"[^"<]*"|'[^'<]*')*>|<\/w:(?:del|moveFrom)>/g;
 // What one paragraph holds, searched in its own gaps only: a <w:t> opening tag (group 1), a tab, a line break, a non-breaking hyphen.
 // A self-closed `<w:t />` matches here too and is skipped after the match: a regex that refused it would rescan it from every `<w:t `.
 const OWN = /(<w:t(?:\s[^>]*)?>)|<w:tab(?=[\s/])[^>]*\/>|<w:(?:br|cr)(?=[\s/])[^>]*\/>|<w:noBreakHyphen(?=[\s/])[^<>]*\/>/g;
@@ -55,6 +56,16 @@ const MOVABLE = new Set([...LOOK, 'w:r', 'w:t', 'w:tab', 'w:br', 'w:cr', 'w:noBr
 // What may stand between a paragraph and a table without keeping them apart.
 const UNSEEN = new Set(['w:bookmarkStart', 'w:bookmarkEnd', 'w:proofErr']);
 const W_ID = /\sw:id\s*=\s*(?:"([^"]*)"|'([^']*)')/;
+// Our own marks, which alone do not block (D44): a <w:ins> or <w:del> by "<actor> (bareoffice)", where bareoffice writes
+// them: around runs inside a paragraph, or on its paragraph mark.
+const OURS = ' (bareoffice)';
+const AUTHOR = /\sw:author\s*=\s*(?:"([^"]*)"|'([^']*)')/;
+const HOLDS_MARKS = new Set(['w:p', 'w:hyperlink', 'w:smartTag', 'w:sdtContent']);
+const WAITS = 'the paragraph has a change waiting to be accepted or rejected in Word: edit refused; other paragraphs can be edited';
+const JOINS = 'the new place follows a paragraph whose end is a change waiting to be accepted or rejected in Word, and rejecting it would join the two: refused; choose another place';
+const STRUCK_ABOVE = 'the paragraph above is struck out and waits to be accepted or rejected in Word, and no paragraph follows this one: refused';
+const IN_WORD = 'Track Changes is on:';
+const NOT_XML = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const FIELD_CHAR = /\sw:fldCharType\s*=\s*(?:"([^"]*)"|'([^']*)')/;
 const SPECIAL = 'the change touches text that Word fills in or keeps in a special form (a field, a form box, an emoji): replace refused';
 // The characters of the 'fixed' segments, as the refusal below names them.
@@ -128,18 +139,26 @@ export function soundTags(xml) {
 
 /**
  * What an edit of `p` must know from the whole of document.xml. Read at edit time only: open() and the hashes never need it.
- * Throws if a tracked change is outstanding (D33). A stray close tag is ignored: refusing broken tags is D31's job.
+ * Throws if a tracked change that is not ours is outstanding (D33, D44). A stray close tag is ignored: refusing broken tags is D31's job.
  * @param {string} xml
  * @param {Para} p
- * @returns {{plain: Set<number>, marks: number[], before: boolean, after: boolean, cut: boolean, form: boolean, body: boolean}} plain: tagStart of every <w:t> of `p` that
+ * @returns {{plain: Set<number>, marks: number[], before: boolean, after: boolean, cut: boolean, form: boolean, body: boolean,
+ *   waits: boolean, marked: boolean, joins: {before: boolean, after: boolean}, next: string, struckAbove: boolean, nextId: number}} plain: tagStart of every <w:t> of `p` that
  * replace may change, and of every tab, line break and non-breaking hyphen that sits in a run where replace may add a <w:t>. marks: the offsets in the text of `p`, in order, where something that is not text sits. before / after: the point right before / after `p` is inside a field or a special content control.
  * cut: deleting `p` would take only part of one. form: `p` holds a form piece (a content control that is not a mere
  * wrapper, a citation not counted, or an old-style form field), in a text box inside it too. body: `p` stands directly in w:body.
+ * Of our own marks (D44): waits: `p` holds one, on its words or its paragraph mark. marked: its paragraph mark is one.
+ * joins: a paragraph without marks put right before / after `p` would get the words of the one above it on Reject All.
+ * next: the first tag after `p` that says what follows it ('w:p', '/w:tc', ...). struckAbove: the paragraph right above `p` is
+ * struck out, and no paragraph follows `p`. nextId: a w:id no mark of ours has.
  */
 function survey(xml, p) {
   /** @type {Set<number>} */ const plain = new Set();
   // Open elements. plain: it can hold plain text. form: a content control that is not a mere wrapper, cites: a citation. locked: inside a form one.
-  const open = [{ name: '', plain: false, form: false, cites: false, locked: false, props: false }]; // props: inside a property element
+  // props: inside a property element. para: the paragraph around it (itself for a w:p). ins: inside one of our insertions.
+  // A paragraph also gets mark ('w:ins' or 'w:del' on its paragraph mark), added (holds inserted words) and kept (holds
+  // others); what contains one gets `above`, about the paragraph just closed, until a table starts.
+  /** @type {any[]} */ const open = [{ name: '', plain: false, form: false, cites: false, locked: false, props: false, para: null, ins: false }];
   let form = false; // `p` holds a form piece
   /** @type {number[]} */ const marks = [];
   let pos = 0; // the text offset reached in `p`
@@ -151,17 +170,43 @@ function survey(xml, p) {
   let after = false;
   let locked = false;
   let body = false;
+  let waits = false;
+  let nextId = 0;
+  let next = '';
+  /** @type {any} */ let prev; // the paragraph right above `p`
+  /** @type {any} */ let self; // `p`, once it is closed
   for (const t of tags(xml)) {
     const top = open[open.length - 1];
-    if (t.start === p.start) { locked = top.locked || top.form; before = locked || field > 0; body = top.name === 'w:body'; }
+    if (t.start === p.start) { locked = top.locked || top.form; before = locked || field > 0; body = top.name === 'w:body'; prev = top.above; }
+    if (!next && t.start >= p.end && !UNSEEN.has(t.name)) next = `${t.close ? '/' : ''}${t.name}`;
     if (t.close) {
       if (top.name === t.name) {
         open.pop();
+        if (t.name === 'w:p') {
+          const around = open[open.length - 1];
+          around.above = { mark: top.mark, joins: top.mark === 'w:ins' && (!!around.above?.joins || !top.added || !!top.kept) };
+          if (t.end === p.end) self = around.above;
+        }
         const sdt = open[open.length - 1]; // at </w:sdtPr> all the control's properties are known
         if (t.name === 'w:sdtPr' && t.start >= p.start && t.start < p.end && sdt.form && !sdt.cites) form = true;
       }
     } else {
-      if (REVISION.test(t.name)) throw new Error('the document has tracked changes that are not accepted or rejected yet: edit refused, settle them in Word first');
+      let ins = top.ins;
+      if (REVISION.test(t.name)) {
+        const tag = xml.slice(t.start, t.end);
+        const author = AUTHOR.exec(tag);
+        const onMark = top.name === 'w:rPr' && open[open.length - 2].name === 'w:pPr';
+        if (!(t.name === 'w:ins' || t.name === 'w:del') || !top.para || !(onMark || HOLDS_MARKS.has(top.name))
+          || !decode(author?.[1] ?? author?.[2] ?? '').endsWith(OURS)) {
+          throw new Error('the document has tracked changes that are not accepted or rejected yet: edit refused, settle them in Word first');
+        }
+        const id = W_ID.exec(tag);
+        nextId = Math.max(nextId, Number(id?.[1] ?? id?.[2] ?? 0) + 1 || 0);
+        if (t.start >= p.start && t.start < p.end) waits = true;
+        if (onMark) top.para.mark = t.name;
+        else if (t.name === 'w:ins') { ins = true; top.para.added = true; }
+      } else if (t.name === 'w:r' && top.para && !ins) top.para.kept = true;
+      if (t.name === 'w:tbl') top.above = undefined; // nothing joins across a table
       const own = t.start >= p.start && t.start < p.end;
       if (own && t.start > p.start) {
         while (seg < p.segs.length && p.segs[seg].tagStart < t.start) pos = p.segs[seg++].b;
@@ -182,12 +227,178 @@ function survey(xml, p) {
       }
       if (!t.empty) {
         const carries = t.name === 'w:p' || (CARRIES.has(t.name) && top.plain && top.name !== 'w:r');
-        open.push({ name: t.name, plain: carries, form: false, cites: false, locked: top.locked || top.form, props: top.props || PROPS.has(t.name) });
+        const entry = { name: t.name, plain: carries, form: false, cites: false, locked: top.locked || top.form, props: top.props || PROPS.has(t.name), para: top.para, ins };
+        if (t.name === 'w:p') entry.para = entry;
+        open.push(entry);
+      } else if (t.name === 'w:p') {
+        top.above = undefined;
+        if (t.end === p.end) self = { joins: false };
       }
     }
     if (t.end === p.end) after = locked || field > 0;
   }
-  return { plain, marks, before, after, cut: before || after || stray, form, body };
+  return {
+    plain, marks, before, after, cut: before || after || stray, form, body, waits, marked: !!self?.mark,
+    joins: { before: !!prev?.joins, after: !!self?.joins }, next, struckAbove: prev?.mark === 'w:del' && next !== 'w:p', nextId,
+  };
+}
+
+/**
+ * Is Track Changes switched on in this document (D44)? `w:trackRevisions` in word/settings.xml, unless its w:val says
+ * no; no settings part means off. Throws if the part cannot be read.
+ * @param {import('./zip.js').Zip} zip
+ */
+export function tracksChanges(zip) {
+  const entry = zip.entries.find((e) => e.name === 'word/settings.xml');
+  if (!entry) return false;
+  try {
+    const xml = entryData(entry).toString('utf8');
+    for (const t of tags(xml)) {
+      if (!t.close && t.name === 'w:trackRevisions') return !/\sw:val\s*=\s*(["'])(?:false|0|off)\1/.test(xml.slice(t.start, t.end));
+    }
+    return false;
+  } catch {
+    throw new Error('word/settings.xml cannot be read, so it is not known whether Track Changes is on: edit refused');
+  }
+}
+
+/**
+ * The writer of our marks: each call gives one `<w:ins>` or `<w:del>`, around `inner` or, without it, for a paragraph mark.
+ * @param {{author: string, date: string}} by author: the actor's name; date: UTC to the second
+ * @param {number} id the first w:id to use
+ * @returns {(name: 'ins'|'del', inner?: string) => string}
+ */
+function marker(by, id) {
+  if (NOT_XML.test(by.author)) throw new Error('the actor name has a character XML cannot hold: edit refused');
+  const who = `w:author="${encode(by.author + OURS).replace(/"/g, '&quot;')}" w:date="${by.date}"`;
+  return (name, inner) => {
+    const head = `<w:${name} w:id="${id++}" ${who}`;
+    return inner === undefined ? `${head}/>` : `${head}>${inner}</w:${name}>`;
+  };
+}
+
+/**
+ * The runs inside `p`: where each starts, where its opening tag ends, where its content starts (after its w:rPr) and ends.
+ * @param {string} xml
+ * @param {Para} p
+ */
+function runsOf(xml, p) {
+  /** @type {{name: string, start: number, openEnd: number, body: number, close: number, end: number}[]} */ const out = [];
+  /** @type {typeof out} */ const open = [];
+  for (const t of tags(xml, p.openEnd)) {
+    if (t.start >= p.end) break;
+    const top = open[open.length - 1];
+    if (t.close) {
+      const x = open.pop();
+      if (x?.name === 'w:r') out.push({ ...x, close: t.start, end: t.end });
+      else if (x?.name === 'w:rPr' && open[open.length - 1]?.name === 'w:r') open[open.length - 1].body = t.end;
+    } else if (!t.empty) open.push({ name: t.name, start: t.start, openEnd: t.end, body: t.end, close: 0, end: 0 });
+    else if (t.name === 'w:rPr' && top?.name === 'w:r') top.body = t.end;
+  }
+  return out;
+}
+
+/** `xml` with each [from, to, new xml] of `cuts` made; they come in rising order and none reaches into the next. @param {string} xml @param {[number, number, string][]} cuts */
+export function splice(xml, cuts) {
+  const out = [];
+  let done = 0;
+  for (const [from, to, put] of cuts) {
+    out.push(xml.slice(done, from), put);
+    done = to;
+  }
+  out.push(xml.slice(done));
+  return out.join('');
+}
+
+/**
+ * `xml` with the marks of a replace: each swap puts `parts` where `from`..`to` was, inside its run. A run is cut into as
+ * many as it takes, each with the same look: what stays in a plain run, what goes inside <w:del>, what comes inside <w:ins>.
+ * @param {string} xml
+ * @param {Para} p
+ * @param {[number, number, [''|'ins'|'del', string][]][]} swaps in rising order
+ * @param {ReturnType<typeof marker>} mark
+ */
+function markRuns(xml, p, swaps, mark) {
+  /** @type {[number, number, string][]} */ const cuts = [];
+  for (const run of runsOf(xml, p).sort((a, b) => a.start - b.start)) {
+    const own = swaps.filter(([from, to]) => from >= run.body && to <= run.close);
+    if (!own.length) continue;
+    /** @type {[''|'ins'|'del', string][]} */ const groups = [];
+    const add = (/** @type {''|'ins'|'del'} */ kind, /** @type {string} */ inner) => {
+      const last = groups[groups.length - 1];
+      if (last?.[0] === kind) last[1] += inner; else if (inner.trim()) groups.push([kind, inner]);
+    };
+    let done = run.body;
+    for (const [from, to, parts] of own) {
+      add('', xml.slice(done, from));
+      for (const [kind, inner] of parts) add(kind, inner);
+      done = to;
+    }
+    add('', xml.slice(done, run.close));
+    const head = xml.slice(run.start, run.body);
+    cuts.push([run.start, run.end, groups.map(([kind, inner]) => (kind ? mark(kind, `${head}${inner}</w:r>`) : `${head}${inner}</w:r>`)).join('')]);
+  }
+  return splice(xml, cuts);
+}
+
+/**
+ * The changes inside one <w:t>, widened to whole words, so that a mark strikes out and adds words, not letters. What is
+ * widened over stays within this <w:t>, so it keeps its look when accepted. Changes that then overlap become one.
+ * @param {string} text the old text of the <w:t>
+ * @param {Change[]} list left to right
+ */
+function wholeWords(text, list) {
+  // only the two characters on each side are looked at, so a long <w:t> with many changes stays quick
+  const joined = (/** @type {number} */ k, /** @type {string} */ right) => ENDS_IN_WORD.test(text.slice(Math.max(0, k - 2), k)) && STARTS_IN_WORD.test(right);
+  const split = (/** @type {number} */ k) => joined(k, text.slice(k, k + 2)) || /^[\uDC00-\uDFFF]/.test(text.slice(k, k + 1));
+  const widen = (/** @type {Change} */ c) => {
+    let { lo, hi } = c;
+    // at the change itself the boundary must be one in the old text and in the new
+    if (joined(lo, (c.repl + text.slice(hi, hi + 2)).slice(0, 2))) lo -= 1;
+    while (lo > 0 && split(lo)) lo -= 1;
+    if (ENDS_IN_WORD.test((text.slice(Math.max(0, c.lo - 2), c.lo) + c.repl).slice(-2)) && STARTS_IN_WORD.test(text.slice(hi, hi + 2))) hi += 1;
+    while (hi < text.length && split(hi)) hi += 1;
+    return { lo, hi, repl: text.slice(lo, c.lo) + c.repl + text.slice(c.hi, hi) };
+  };
+  /** @type {{raw: Change, wide: Change}[]} */ const out = [];
+  for (let raw of list) {
+    let wide = widen(raw);
+    for (let last = out[out.length - 1]; last && wide.lo < last.wide.hi; last = out[out.length - 1]) {
+      out.pop();
+      raw = { lo: last.raw.lo, hi: raw.hi, repl: last.raw.repl + text.slice(last.raw.hi, raw.lo) + raw.repl };
+      wide = widen(raw);
+    }
+    out.push({ raw, wide });
+  }
+  return out.map((x) => x.wide);
+}
+
+/**
+ * The paragraph `para` (its XML, from <w:p to </w:p>) with `mark` on its paragraph mark: first in the w:rPr of its w:pPr.
+ * @param {string} para
+ * @param {string} mark
+ */
+function markParagraph(para, mark) {
+  const { end: openEnd, empty } = /** @type {{end: number, empty: boolean}} */ (tags(para).next().value);
+  const rPr = `<w:rPr>${mark}</w:rPr>`;
+  if (empty) return `${para.slice(0, openEnd - 2)}><w:pPr>${rPr}</w:pPr></w:p>`;
+  const put = (/** @type {number} */ from, /** @type {number} */ to, /** @type {string} */ what) => para.slice(0, from) + what + para.slice(to);
+  let depth = 0;
+  let inPPr = false;
+  for (const t of tags(para, openEnd)) {
+    if (!inPPr) {
+      if (t.name !== 'w:pPr') break;
+      if (t.empty) return put(t.start, t.end, `<w:pPr>${rPr}</w:pPr>`);
+      inPPr = true;
+    } else if (t.close) {
+      if (!depth) return put(t.start, t.start, rPr);
+      depth -= 1;
+    } else {
+      if (!depth && t.name === 'w:rPr') return t.empty ? put(t.start, t.end, rPr) : put(t.end, t.end, mark);
+      if (!t.empty) depth += 1;
+    }
+  }
+  return put(openEnd, openEnd, `<w:pPr>${rPr}</w:pPr>`);
 }
 
 /**
@@ -222,9 +433,10 @@ export function paragraphs(xml) {
   /** @type {any[]} */ const stack = []; // open paragraphs, cells and text boxes; `up` is the nearest paragraph around an entry, cells and boxes skipped
   // Open AlternateContents, apart from `stack`: a stray or unclosed mc tag is ignored, never a refusal to read.
   /** @type {{first: number, branches: number, seen: boolean}[]} */ const alts = [];
-  // Text moved away (<w:moveFrom>) is not read, like deleted text. Stray and unclosed tags are ignored too.
-  /** @type {number[]} */ const openMoves = [];
-  /** @type {[number, number][]} */ const moved = []; // closed ones, outermost only, in order
+  // Deleted text (<w:del>) and text moved away (<w:moveFrom>) are not read, whatever they hold: a tab in them is no tab.
+  // Stray and unclosed tags are ignored too.
+  /** @type {number[]} */ const opened = [];
+  /** @type {[number, number][]} */ const gone = []; // closed ones, outermost only, in order
   /** @type {number[]} */ const twins = []; // +1 where a twin's paragraphs start, -1 after they end
   const holdsParagraph = () => {
     const alt = alts[alts.length - 1];
@@ -250,13 +462,13 @@ export function paragraphs(xml) {
     } else if (t.startsWith('<mc:')) { // Choice or Fallback: a new branch starts
       const alt = alts[alts.length - 1];
       if (alt) alt.seen = false;
-    } else if (t.startsWith('<w:moveFrom')) {
-      if (!t.endsWith('/>')) openMoves.push(m.index);
-    } else if (t === '</w:moveFrom>') {
-      const at = openMoves.pop();
+    } else if (t.startsWith('<w:del') || t.startsWith('<w:moveFrom')) {
+      if (!t.endsWith('/>')) opened.push(m.index); // self-closed: a paragraph mark's
+    } else if (t === '</w:del>' || t === '</w:moveFrom>') {
+      const at = opened.pop();
       if (at === undefined) continue;
-      while (moved.length && moved[moved.length - 1][0] > at) moved.pop();
-      moved.push([at, m.index]);
+      while (gone.length && gone[gone.length - 1][0] > at) gone.pop();
+      gone.push([at, m.index]);
     } else if (t === '</w:p>') {
       const s = stack.pop();
       if (!s || s.kind !== 'p') throw new Error('unbalanced </w:p>');
@@ -283,14 +495,14 @@ export function paragraphs(xml) {
     }
   }
   if (stack.length) throw new Error('unclosed <w:p>, <w:tc> or <w:txbxContent>');
-  const movedAway = (/** @type {number} */ at) => { // binary search: the ranges are apart and in order
+  const isGone = (/** @type {number} */ at) => { // binary search: the ranges are apart and in order
     let lo = 0;
-    let hi = moved.length;
+    let hi = gone.length;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (moved[mid][1] < at) lo = mid + 1; else hi = mid;
+      if (gone[mid][1] < at) lo = mid + 1; else hi = mid;
     }
-    return lo < moved.length && moved[lo][0] < at;
+    return lo < gone.length && gone[lo][0] < at;
   };
   let inTwins = 0;
   for (const [i, p] of spans.entries()) {
@@ -319,7 +531,7 @@ export function paragraphs(xml) {
       gap = gap.slice(0, gap.lastIndexOf('>') + 1); // a `<w:t ` with no `>` after it would otherwise scan to the end each time
       OWN.lastIndex = skip;
       for (let m = OWN.exec(gap); m; m = OWN.exec(gap)) {
-        if (m[1]?.endsWith('/>') || movedAway(a + m.index)) continue; // self-closed <w:t />: no text
+        if (m[1]?.endsWith('/>') || isGone(a + m.index)) continue; // self-closed <w:t />: no text
         if (m[1] !== undefined) {
           const inner = m.index + m[0].length;
           const close = gap.indexOf('</w:t>', inner);
@@ -376,7 +588,7 @@ function rawIndex(raw) {
 export function checkText(text) {
   if (typeof text !== 'string') throw new Error('new text must be a string');
   if (/[\n\r]/.test(text)) throw new Error('new text has a line break: not in v1');
-  if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text)) {
+  if (NOT_XML.test(text)) {
     throw new Error('new text has a character XML cannot hold');
   }
 }
@@ -402,7 +614,11 @@ const runText = (text) => text.split('\t')
   .join('<w:tab/>');
 
 // One word, or one character of anything else (a space, a mark, a tab). Chinese, Japanese and Thai write no spaces: one character each.
-const WORD = /(?:(?![\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}])[\p{L}\p{M}\p{N}_])+|[^]/gu;
+const LETTER = /(?![\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}])[\p{L}\p{M}\p{N}_]/u.source;
+const WORD = new RegExp(`(?:${LETTER})+|[^]`, 'gu');
+// the same characters, at the end of a string and at its start: between two of them there is no word boundary
+const ENDS_IN_WORD = new RegExp(`(?:${LETTER})$`, 'u');
+const STARTS_IN_WORD = new RegExp(`^(?:${LETTER})`, 'u');
 const MAX_SLIDE = 64; // how far, each way, a change in repeated text is moved to find an allowed place
 
 /** @typedef {{lo: number, hi: number, repl: string}} Change  `repl` goes where the old text from `lo` to `hi` was. */
@@ -613,13 +829,17 @@ function fit(p, plain, marks, change) {
  * land in the run where it starts (beside a tab, line break or hyphen, in a new <w:t> in that one's run), so unchanged
  * words keep their run, their formatting and their original XML spelling. A tab in new text is written as <w:tab/>
  * in that run. All changes are made, or none.
+ * With `by` (Track Changes is on, D44) the same changes are written as marks: the old words struck out, the new ones added.
  * @param {string} xml
  * @param {Para} p
  * @param {string} next
+ * @param {{author: string, date: string}} [by]
  * @returns {string} the new document.xml
  */
-export function replaceText(xml, p, next) {
-  const { plain, marks, after } = survey(xml, p);
+export function replaceText(xml, p, next, by) {
+  const { plain, marks, after, waits, nextId } = survey(xml, p);
+  if (waits) throw new Error(WAITS);
+  const mark = by && marker(by, nextId);
   if (!p.leaf) throw new Error('paragraph holds a text box: edit refused');
   if (typeof next !== 'string') throw new Error('new text must be a string');
   const old = p.text;
@@ -627,7 +847,8 @@ export function replaceText(xml, p, next) {
   if (!p.segs.length) {
     checkText(next);
     if (after) throw new Error(SPECIAL); // the new run would go at the end of the paragraph
-    const run = `<w:r>${runText(next)}</w:r>`;
+    let run = `<w:r>${runText(next)}</w:r>`;
+    if (mark) run = mark('ins', run);
     return p.end === p.openEnd
       ? `${xml.slice(0, p.start)}${xml.slice(p.start, p.openEnd - 2)}>${run}</w:p>${xml.slice(p.end)}`
       : `${xml.slice(0, p.end - 6)}${run}${xml.slice(p.end - 6)}`;
@@ -646,11 +867,13 @@ export function replaceText(xml, p, next) {
   });
 
   /** @type {[number, number, string][]} */ const splices = []; // [from, to, new xml], offsets into `xml`
+  /** @type {[number, number, [''|'ins'|'del', string][]][]} */ const swaps = []; // the same as marks, for markRuns
   /** @type {Map<Seg, Change[]>} */ const cuts = new Map(); // per <w:t>, offsets into its own text, left to right
   for (const { lo, hi, repl, into, around } of fitted) {
     if (into.kind === 'fixed') {
       const at = into.b === lo ? xml.indexOf('>', into.tagStart) + 1 : into.tagStart;
-      splices.push([at, at, runText(repl)]);
+      if (mark) swaps.push([at, at, [['ins', runText(repl)]]]);
+      else splices.push([at, at, runText(repl)]);
       continue;
     }
     for (const s of around) {
@@ -665,6 +888,23 @@ export function replaceText(xml, p, next) {
     const tagStart = s.tagStart; const innerStart = /** @type {number} */ (s.innerStart); const innerEnd = /** @type {number} */ (s.innerEnd);
     const raw = xml.slice(innerStart, innerEnd);
     const at = rawIndex(raw);
+    const tag = xml.slice(tagStart, innerStart);
+    const written = (/** @type {string} */ open, /** @type {string} */ x) => `${/^\s|\s$/.test(decode(x)) ? keepSpaces(open) : open}${x}</w:t>`;
+    if (mark) {
+      /** @type {[''|'ins'|'del', string][]} */ const parts = [];
+      let from = 0;
+      for (const c of wholeWords(s.text, list)) {
+        const [lo, hi] = [at(from), at(c.lo)];
+        if (hi > lo) parts.push(['', written(tag, raw.slice(lo, hi))]);
+        if (c.hi > c.lo) parts.push(['del', `<w:delText xml:space="preserve">${raw.slice(hi, at(c.hi))}</w:delText>`]);
+        if (c.repl) parts.push(['ins', runText(c.repl)]);
+        from = c.hi;
+      }
+      const rest = raw.slice(at(from));
+      if (rest) parts.push(['', written(tag, rest)]);
+      swaps.push([tagStart, innerEnd + '</w:t>'.length, parts]);
+      continue;
+    }
     const pieces = ['']; // the new content of this <w:t>, cut where a tab is written
     let from = 0;
     for (const c of list) {
@@ -674,26 +914,18 @@ export function replaceText(xml, p, next) {
       from = at(c.hi);
     }
     pieces[pieces.length - 1] += raw.slice(from);
-    const tag = xml.slice(tagStart, innerStart);
     splices.push([tagStart, innerEnd + '</w:t>'.length, pieces.map((x, i) => {
       if (!x && pieces.length > 1) return ''; // no empty <w:t> beside a new tab
-      const open = i ? '<w:t xml:space="preserve">' : tag;
-      return `${/^\s|\s$/.test(decode(x)) ? keepSpaces(open) : open}${x}</w:t>`;
+      return written(i ? '<w:t xml:space="preserve">' : tag, x);
     }).join('<w:tab/>')]);
   }
-  splices.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
-  const out = [];
-  let done = 0;
-  for (const [from, to, str] of splices) {
-    out.push(xml.slice(done, from), str);
-    done = to;
-  }
-  out.push(xml.slice(done));
-  return out.join('');
+  if (mark) return markRuns(xml, p, swaps.sort((x, y) => x[0] - y[0] || x[1] - y[1]), mark);
+  return splice(xml, splices.sort((x, y) => x[0] - y[0] || x[1] - y[1]));
 }
 
 /**
- * The look of a paragraph: its own leading <w:pPr>, ended by depth, without its section break. '' if it has none, or if it never closes.
+ * The look of a paragraph: its own leading <w:pPr>, ended by depth, without its section break or a mark of ours. '' if it
+ * has none, or if it never closes.
  * @param {string} body the paragraph after its opening tag
  */
 function lookOf(body) {
@@ -705,7 +937,7 @@ function lookOf(body) {
   let depth = 0;
   let drop = 0; // depth of the element being left out; 0 outside one
   for (const t of tags(body, start)) {
-    if (!t.close && !drop && t.name === 'w:sectPr') {
+    if (!t.close && !drop && (t.name === 'w:sectPr' || t.name === 'w:ins' || t.name === 'w:del')) {
       out += body.slice(from, t.start);
       if (t.empty) from = t.end; else drop = depth + 1;
     }
@@ -724,17 +956,37 @@ function newParagraph(xml, ref, text) {
   return `<w:p>${lookOf(xml.slice(ref.openEnd, ref.end))}<w:r>${runText(text)}</w:r></w:p>`;
 }
 
-/** @param {string} xml @param {Para} p @param {string} text @param {'before'|'after'} side */
-function insert(xml, p, text, side) {
-  if (survey(xml, p)[side]) throw new Error('the new paragraph would land inside a field or a special content control: insert refused');
+/**
+ * A new paragraph next to `p`, with its look. With `by` (Track Changes is on) it is marked as added, words and paragraph mark.
+ * After the last paragraph of the body it is the old last one's mark that is marked, as Word does for Enter at the end of a
+ * document: the new paragraph's mark is then the document's own.
+ * @param {string} xml @param {Para} p @param {string} text @param {'before'|'after'} side @param {{author: string, date: string}} [by]
+ */
+function insert(xml, p, text, side, by) {
+  const found = survey(xml, p);
+  if (found[side]) throw new Error('the new paragraph would land inside a field or a special content control: insert refused');
   const at = side === 'after' ? p.end : p.start;
-  return xml.slice(0, at) + newParagraph(xml, p, text) + xml.slice(at);
+  const around = (/** @type {string} */ added) => xml.slice(0, at) + added + xml.slice(at);
+  if (!by) {
+    if (found.joins[side]) throw new Error(JOINS);
+    return around(newParagraph(xml, p, text));
+  }
+  const mark = marker(by, found.nextId);
+  const added = newParagraph(xml, p, text).replace(/<w:r>.*<\/w:r>/s, (run) => mark('ins', run));
+  if (side === 'before' || found.next === 'w:p') return around(markParagraph(added, mark('ins')));
+  const old = xml.slice(p.start, p.end);
+  const last = found.body && (found.next === 'w:sectPr' || found.next === '/w:body');
+  // the new paragraph's mark stays on Reject All, so it must carry the old one's whole look
+  if (!last || found.marked || /<w:sectPr/.test(old) || (/^<w:p(?:\s[^>]*)?>\s*<w:pPr[\s/>]/.test(old) && !lookOf(xml.slice(p.openEnd, p.end)))) {
+    throw new Error(`${IN_WORD} no paragraph that the new one can go in front of follows (a table, or the end of a cell or box, comes next): do it in Word`);
+  }
+  return `${xml.slice(0, p.start)}${markParagraph(old, mark('ins'))}${added}${xml.slice(p.end)}`;
 }
 
-/** @param {string} xml @param {Para} p @param {string} text */
-export const insertAfter = (xml, p, text) => insert(xml, p, text, 'after');
-/** @param {string} xml @param {Para} p @param {string} text */
-export const insertBefore = (xml, p, text) => insert(xml, p, text, 'before');
+/** @param {string} xml @param {Para} p @param {string} text @param {{author: string, date: string}} [by] */
+export const insertAfter = (xml, p, text, by) => insert(xml, p, text, 'after', by);
+/** @param {string} xml @param {Para} p @param {string} text @param {{author: string, date: string}} [by] */
+export const insertBefore = (xml, p, text, by) => insert(xml, p, text, 'before', by);
 
 /**
  * The first element inside `p` that `move` does not carry (D42), or '' when it carries them all. A bookmark must begin and end in `p`.
@@ -789,6 +1041,8 @@ function holdsTable(xml, p) {
 export function moveParagraph(xml, p, ref, side) {
   const own = survey(xml, p);
   const there = survey(xml, ref);
+  if (own.waits) throw new Error(WAITS);
+  if (own.struckAbove) throw new Error(STRUCK_ABOVE);
   if (!own.body || !there.body) throw new Error(`move refused: the ${own.body ? 'anchor' : 'paragraph'} is not directly in the body of the document (it is in a table, text box, content control or the like): move it in Word`);
   const found = unmovable(xml, p);
   if (found) throw new Error(`move refused: the paragraph holds ${found}: move it in Word`);
@@ -796,20 +1050,40 @@ export function moveParagraph(xml, p, ref, side) {
   if (there[side]) throw new Error('move refused: the paragraph would land inside a field that spans paragraphs: move it in Word');
   const holds = holdsTable(xml, p);
   if (holds) throw new Error(`move refused: the paragraph ${holds}: move it in Word`);
+  if (there.joins[side]) throw new Error(JOINS);
   const at = side === 'after' ? ref.end : ref.start;
   /** @type {[number, number, string]} */ const put = [at, at, xml.slice(p.start, p.end)];
   /** @type {[number, number, string]} */ const cut = [p.start, p.end, ''];
   return at <= p.start ? [put, cut] : [cut, put];
 }
 
-/** @param {string} xml @param {Para} p */
-export function deleteParagraph(xml, p) {
-  const { cut, form } = survey(xml, p);
-  if (cut) throw new Error('paragraph is part of a field or a special content control: delete refused');
-  if (form) throw new Error('paragraph holds a form piece (a date picker, check box, drop-down, fill-in box or the like): delete refused, remove it in Word');
+/**
+ * Remove `p`. With `by` (Track Changes is on) it stays in the file, struck out: every run inside <w:del>, its words in
+ * <w:delText>, and the paragraph mark marked.
+ * @param {string} xml @param {Para} p @param {{author: string, date: string}} [by]
+ */
+export function deleteParagraph(xml, p, by) {
+  const found = survey(xml, p);
+  if (found.waits) throw new Error(WAITS);
+  if (found.cut) throw new Error('paragraph is part of a field or a special content control: delete refused');
+  if (found.form) throw new Error('paragraph holds a form piece (a date picker, check box, drop-down, fill-in box or the like): delete refused, remove it in Word');
   if (/<w:sectPr/.test(xml.slice(p.start, p.end))) throw new Error('paragraph holds a section break: delete refused');
   if (p.mustStay) throw new Error(`last paragraph in a ${p.mustStay}: delete refused`);
-  return xml.slice(0, p.start) + xml.slice(p.end);
+  if (!by) {
+    if (found.struckAbove) throw new Error(STRUCK_ABOVE);
+    return xml.slice(0, p.start) + xml.slice(p.end);
+  }
+  if (found.next !== 'w:p') throw new Error(`${IN_WORD} no paragraph follows this one (a table, or the end of the document, a cell or a box, comes next): do it in Word`);
+  // only what `move` carries is known to take a mark and keep its meaning
+  const holds = unmovable(xml, p);
+  if (holds) throw new Error(`${IN_WORD} the paragraph holds ${holds}, which bareoffice cannot strike out: do it in Word`);
+  const mark = marker(by, found.nextId);
+  const struck = runsOf(xml, p).sort((a, b) => a.start - b.start).map((r) => /** @type {[number, number, string]} */ ([
+    r.start - p.start, r.end - p.start,
+    mark('del', xml.slice(r.start, r.end).replace(/<w:t(?=[\s/>])[^>]*?(\/?)>/g, '<w:delText xml:space="preserve"$1>').replace(/<\/w:t>/g, '</w:delText>')),
+  ]));
+  const para = markParagraph(splice(xml.slice(p.start, p.end), struck), mark('del'));
+  return xml.slice(0, p.start) + para + xml.slice(p.end);
 }
 
 /**

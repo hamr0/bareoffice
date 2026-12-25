@@ -8,7 +8,7 @@ import * as bo from '../src/index.js';
 import { readZip, replaceEntry } from '../src/zip.js';
 import * as docx from '../src/docx.js';
 import {
-  A, FC, T, sha, sandbox, docXml, logPath, logLines, fixture, refused, idOf, makeZip, bodyXml, miniDocx, good, patchCentral,
+  A, FC, T, sha, sandbox, docXml, logPath, logLines, fixture, refused, idOf, makeZip, bodyXml, miniDocx, good, patchCentral, texts,
 } from './helpers.js';
 const { paragraphs, replaceText, loadDocx, insertAfter } = docx;
 const soundTags = (xml) => docx.soundTags(xml); // looked up per call, so one missing export fails only its own tests
@@ -488,14 +488,17 @@ for (const [name, rec] of Object.entries(REVISIONS)) {
   });
 }
 
-test('Track Changes merely switched on, nothing outstanding: every edit works', () => {
+test('Track Changes merely switched on, nothing outstanding: every edit works, on paragraphs with no change waiting', () => {
   const settings = [{ name: 'word/settings.xml', data: Buffer.from('<w:settings xmlns:w="u"><w:trackRevisions/></w:settings>') }];
-  const { file } = sandbox(miniDocx(`${P(T('hello'))}${P(T('two'))}`, {}, settings));
+  const { file } = sandbox(miniDocx(`${P(T('hello'))}${P(T('two'))}${P(T('three'))}`, {}, settings));
   const doc = bo.open(file, A);
-  bo.edit(doc, { op: 'replace', chunk: doc.ids[0].id, text: 'bye' }, A);
-  bo.edit(doc, { op: 'insertAfter', chunk: doc.ids[0].id, text: 'x' }, A);
-  bo.edit(doc, { op: 'insertBefore', chunk: doc.ids[0].id, text: 'y' }, A);
-  bo.edit(doc, { op: 'delete', chunk: doc.ids[0].id }, A);
+  const [one, two] = doc.ids.map((x) => x.id);
+  bo.edit(doc, { op: 'replace', chunk: one, text: 'bye' }, A);
+  bo.edit(doc, { op: 'insertAfter', chunk: one, text: 'x' }, A);
+  bo.edit(doc, { op: 'insertBefore', chunk: one, text: 'y' }, A);
+  bo.edit(doc, { op: 'delete', chunk: two }, A);
+  assert.deepEqual(texts(file), ['y', 'bye', 'x', '', 'three']);
+  assert.equal((docXml(file).match(/<w:(ins|del) /g) ?? []).length, 8);
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
