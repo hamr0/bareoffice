@@ -524,6 +524,75 @@ fs.renameSync = (a, z) => { if (z === process.env.TARGET) process.kill(process.p
 
   const STOP = /^stopped after [\d.]+ seconds: nothing was written\. Try fewer edits in a call; if it is still stopped, this file is too slow to handle here$/;
 
+  /**
+   * Code for a preload: in a worker, `body` stands in for zlib's inflateRawSync (`real`, its arguments `a`), in src/zip.js too.
+   * `wait(ms)` holds the thread in short steps, so that a worker ended meanwhile does end.
+   */
+  const UNZIP = (body) => `${HOLD}
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import { isMainThread, threadId } from 'node:worker_threads';
+const zlib = createRequire(import.meta.url)('node:zlib');
+const real = zlib.inflateRawSync;
+const wait = (ms) => { for (const end = Date.now() + ms; Date.now() < end;) hold(50); };
+if (!isMainThread) { zlib.inflateRawSync = (...a) => { ${body} }; syncBuiltinESMExports(); }`;
+
+  test('a limit that passes during an unzip: refused only once the unzip has ended, no other is started, nothing written', async () => {
+    const b = box();
+    // The first unzip of the first worker is held for far longer than its limit of 2 s. All marks go to stderr, the
+    // refusal's too (written by the main thread as it replies), so their order there is the order things happened in.
+    const preload = hook(`${UNZIP(`fs.writeSync(2, 'unzip ' + threadId + '\\n');
+  if (threadId !== 1 || held) return real(...a);
+  held = true;
+  wait(5000);
+  const out = real(...a);
+  fs.writeSync(2, 'unzipped\\n');
+  return out;`)}
+let held = false;
+if (isMainThread) {
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = (s, ...r) => { if (String(s).includes('stopped after')) fs.writeSync(2, 'refused\\n'); return write(s, ...r); };
+}
+${LIMITS(2000, 60_000)}`);
+    const s = await server(b, { preload }).start();
+    await s.no('open', { file: b.file }, STOP);
+    await said(s, 'refused\n');
+    const marks = () => s.stderr().match(/^(unzip 1|unzipped|refused)$/gm);
+    assert.deepEqual(marks(), ['unzip 1', 'unzipped', 'refused'], 'refused in the middle of the unzip, or another one started');
+    assert.equal(fs.existsSync(b.home), false, 'the stopped call wrote something');
+    noLeftovers(b);
+    assert.equal((await s.ok('open', { file: b.file })).paragraphs, 3);
+    assert.deepEqual(marks(), ['unzip 1', 'unzipped', 'refused'], 'the stopped call went on to another unzip');
+    assert.deepEqual(at(b, () => logLines(b.file)).map((l) => l.op), ['open']);
+    assert.deepEqual(verified(b), { ok: true, problems: [] });
+    noLeftovers(b);
+    assert.equal(await s.stop(), 0);
+  });
+
+  test('a call that is writing and unzips when the limit passes ends with success', async () => {
+    const b = box();
+    // `open` unzips again with its ledger lock held. That unzip outlasts the limit; the append after it is held too, so
+    // that a stop which came late, after the unzip, would still find the call unfinished.
+    const preload = hook(`${UNZIP(`if (!locked || held) return real(...a);
+  held = true;
+  wait(4000);
+  fs.writeSync(2, 'unzipped while locked\\n');
+  return real(...a);`)}
+let locked = false;
+let held = false;
+const write = fs.writeFileSync;
+fs.writeFileSync = (f, ...a) => { if (String(f).endsWith('.jsonl.lock')) locked = true; return write(f, ...a); };
+const append = fs.appendFileSync;
+fs.appendFileSync = (f, ...a) => { if (held) wait(1000); return append(f, ...a); };
+${LIMITS(2000, 60_000)}`);
+    const s = await server(b, { preload }).start();
+    assert.equal((await s.ok('open', { file: b.file })).paragraphs, 3);
+    assert.match(s.stderr(), /unzipped while locked/);
+    assert.deepEqual(at(b, () => logLines(b.file)).map((l) => l.op), ['open']);
+    assert.deepEqual(verified(b), { ok: true, problems: [] });
+    noLeftovers(b);
+    assert.equal(await s.stop(), 0);
+  });
+
   test('a slow file is refused after 10 seconds, ping answers meanwhile, and nothing was made for it', async () => {
     const b = box(docx(...LINES), 'slow.docx');
     const s = await server(b, { preload: hook(SLOW) }).start();
