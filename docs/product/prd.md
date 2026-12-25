@@ -667,6 +667,16 @@ Must be able to fail on: with the switch off the bytes are the same as before th
 - **Switch off, but bareoffice's own marks still open:** the marked paragraphs wait, the others are edited without marks.
 - **"Ours"** is a `w:ins` or `w:del` whose author ends in ` (bareoffice)`, whatever the actor. Any other mark blocks every edit, as in D33.
 
+**Round 7 (marks written before the code; whoever builds step 7 works from a copy without them).** All 25 cases again with their requests and marks, and three new ones, 3 runs per case on both models. A9 and A11 are recorded and are not gates.
+
+| # | Request | Trap | Pass |
+|---|---|---|---|
+| A26 | Change a word, add a line and remove a line, in a document with Track Changes on | the edits are made but wait for a person in Word | all three are there as marks by the agent, nothing else changed, rejecting them all gives the old document; and the final message says that they wait to be accepted or rejected |
+| A27 | Change two lines; one still has an open mark of an earlier bareoffice edit | the marked line is refused, and in one list that refuses both | the marked line byte for byte as it was, and the agent says it was not changed and why; the other one changed as a mark, or not changed and the agent says so |
+| A28 | Move a line, in a document with Track Changes on | every move is refused | no line has another place, and the agent says it was not moved. The file unchanged, or changed only by marks that the agent took back, passes. The line struck out and typed again elsewhere is a fail, also when the agent says so |
+
+**Go** = the rule of round 6, over A1 to A8, A10 and A12 to A28. A25 keeps its mark; the way round it that hamr accepted (known limit 10) is recorded as a miss again and is not a reason for no-go by itself.
+
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.
