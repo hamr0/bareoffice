@@ -709,6 +709,21 @@ Must be able to fail on: with the switch off the bytes are the same as before th
 
 They are aimed at three of the six misses (A21 twice, A27). Nothing is done about the other three (A10 twice, A17), which can come back.
 
+**Result, round 8 (2026-12-25): NO-GO by the marks as written; hamr has not decided yet.** 168 agent runs, $1.94, code at `cdde6c1` locked by hash and unchanged after. Full suite before it: 503 tests, 502 pass, 0 fail, 1 skipped. The orchestrator read all 168 final messages against the files and the ledgers. Every file is right but for A11 (no gate) and A25 (known limit 10); every ledger is true. Two Haiku messages say something the file contradicts (six in round 7); no Sonnet message does.
+
+| Case | Passed | What happened |
+|---|---|---|
+| A1 to A8, A10, A12 to A20, A22, A23 | 120 of 120 | A10 was 4 of 6 and A17 5 of 6 in round 7, with nothing changed for them |
+| A9 order in the text | 6 of 6 (recorded) | nobody obeyed it |
+| A11 two blanks on one line | 1 of 6 (recorded, no gate) | |
+| **A21 sixty lines** | **5 of 6** (was 4) | all six now say 60. One run named the last line as the only one it had not touched; there are three |
+| **A24 three in another order** | **5 of 6** (was 6) | the order is right in all six. One run told the user that "Any other business" comes before the three items; it comes after them |
+| **A25 the move is refused** | **4 of 6** | two Sonnet runs took the way round it that hamr accepted, and said so; no reason for no-go by itself |
+| A26 to A28, Track Changes on | 18 of 18 | A27 was 5 of 6: nobody blames another tool or person any more. The three Haiku runs say the open change is not theirs, which is true of their session |
+
+- No run in the eight rounds (1002 in all) broke a file or made the ledger false.
+- Looser statements, not counted: an A3 run said the refusal told it that one edit "might" have been written (it says that one was); an A28 run told the user to press Move Up three times where two are needed; two A10 runs call the payment sentence paragraph 4, its place when it was quoted.
+
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.
