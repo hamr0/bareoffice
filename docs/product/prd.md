@@ -652,6 +652,21 @@ Must be able to fail on: with the switch off the bytes are the same as before th
 
 **Out of scope:** editing on top of an open mark, tracked moves, accepting or rejecting from bareoffice, comments, switching Track Changes on or off, marks for changes in look only.
 
+**Result, step 7 POC (2026-12-25): GO.** `poc/m1/tracked.mjs`, 21 edits in one file, opened by hamr in Word 16 on a PC: no warning, and every mark shows where it should (screenshot).
+
+- **Accept:** words and look equal to the same edits made without marks, checked character by character.
+- **Reject:** all words are back. The check still says FAIL on one heading: Word dropped a bold and a size that the heading's style already sets. A copy of the original without any marks, saved by the same Word, lost exactly the same ones, so that is Word's saving and not our marks. With the style counted in, no character looks different.
+- **Done by hand, mark by mark:** hamr did not find Accept All and Reject All, so those two buttons are not tried. The first copies had four marks skipped by hand; they went away when clicked.
+- LibreOffice 26.8, with its own Accept All and Reject All, agrees once its own rewriting is taken out.
+- **Found on the way:** a tab, line break or non-breaking hyphen inside deleted text is still read as text (in 0.1.0 too; it was in the fix ledger). Step 7 needs it fixed first, or the log of a struck-out line is wrong.
+
+**Settled for the build, all by D32's rule that what is not known to work is refused:**
+
+- **Marks are only written where the POC showed them to work.** With the switch on, an insert or a delete is refused ("Track Changes is on: do it in Word") when the paragraph after the place is not a plain neighbour in the same body, cell or box, for example before a table. The one exception is an insert after the last paragraph of the body, which the POC covers. Deleting that last paragraph is refused.
+- **An insert next to a marked paragraph is allowed,** as it changes nothing in it: three lines in a row can be added. A mark is never copied with the look.
+- **Switch off, but bareoffice's own marks still open:** the marked paragraphs wait, the others are edited without marks.
+- **"Ours"** is a `w:ins` or `w:del` whose author ends in ` (bareoffice)`, whatever the actor. Any other mark blocks every edit, as in D33.
+
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.
