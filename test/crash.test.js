@@ -512,7 +512,12 @@ test('list 4: a kill in the middle of a list leaves a sound document with the fi
   for (const [k, when] of [[1, 'before'], [3, 'before'], [3, 'after'], [5, 'before']]) {
     const { dir, file } = sandbox(fixture('fixture'));
     const child = spawn(process.execPath, ['--input-type=module', '-e', KILLED, SRC, file, String(k), when], { env: process.env });
-    assert.equal(await new Promise((r) => child.on('close', (_, signal) => r(signal))), 'SIGKILL');
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    const end = await new Promise((r) => child.on('close', (code, signal) => r([code, signal])));
+    // silent: on Windows a kill shows as exit code 1, as an uncaught error does, and only an error writes here
+    assert.equal(err, '', `${k} ${when}`);
+    assert.deepEqual(end, process.platform === 'win32' ? [1, null] : [null, 'SIGKILL'], `${k} ${when}`);
     const done = when === 'after' ? k : k - 1;
     assert.deepEqual(written(file), [3, 4, 5, 6, 7].map((_, i) => i < done), `${k} ${when}`);
     assert.equal(logLines(file).filter((l) => l.op === 'replace').length, k);

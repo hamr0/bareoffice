@@ -800,7 +800,10 @@ globalThis.bareofficeTestLimitMs = 3000;`);
     }));
     t.diagnostic(`${calls} calls, [done, stopped]: ${JSON.stringify(count)}`);
     assert.ok(calls >= 100);
-    for (const [kind, [done, stopped]] of Object.entries(count)) assert.ok(done && stopped, `${kind}: ${done} done, ${stopped} stopped`);
+    for (const [kind, [done]] of Object.entries(count)) assert.ok(done, `${kind}: none done`);
+    // only edit is asked to have been stopped: open and cite may never be by luck (cite takes the write lock at once, D40;
+    // Windows timers fire no sooner than about 15 ms). Their stop is tested in 'the worker writes nothing for a call ...'
+    assert.ok(count.edit[1], 'edit: none stopped');
   });
 
   test('a worker that dies: -32603, a new one with the same handles; one that died writing leaves a handle to open again', async () => {

@@ -299,7 +299,8 @@ fs.existsSync = (f) => { if (once && String(f).endsWith('.jsonl')) { once = fals
     assert.deepEqual(fs.readFileSync(a.key), fs.readFileSync(path.join(b.home, 'key.pub')));
     for (const f of [a.ledger, a.key]) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /PRIVATE/);
     if (process.platform !== 'win32') assert.equal(fs.statSync(a.ledger).mode & 0o777, 0o600);
-    assert.equal(a.exported, `wrote ${a.ledger}\nwrote ${a.key}\nkey: ${fp(fs.readFileSync(a.key))}\n`
+    // the command prints real paths; the temp folder can sit behind a link (macOS /var)
+    assert.equal(a.exported, `wrote ${fs.realpathSync(a.ledger)}\nwrote ${fs.realpathSync(a.key)}\nkey: ${fp(fs.readFileSync(a.key))}\n`
       + "The log holds the document's words: hand it over with the same care as the document.\n");
   });
 
