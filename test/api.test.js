@@ -783,11 +783,15 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const git = (args) => execFileSync('git', ['-C', ROOT, ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
 // a shallow clone, as CI makes, has no tags
 const OLD = (() => { try { return git(['ls-tree', '-r', '--name-only', 'v0.1.0', 'src', 'package.json']).toString().trim().split('\n'); } catch { return null; } })();
-
-test('a ledger made by 0.1.0 verifies and takes new lines, and 0.1.0 verifies one with a move in it', { skip: !OLD && 'no v0.1.0 tag here' }, async () => {
+/** The library as it was at v0.1.0, unpacked from git into a temp folder. */
+async function oldLibrary() {
   const dir = tmp();
   for (const f of OLD) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), git(['show', `v0.1.0:${f}`])); }
-  const old = await import(pathToFileURL(path.join(dir, 'src', 'index.js')).href);
+  return import(pathToFileURL(path.join(dir, 'src', 'index.js')).href);
+}
+
+test('a ledger made by 0.1.0 verifies and takes new lines, and 0.1.0 verifies one with a move in it', { skip: !OLD && 'no v0.1.0 tag here' }, async () => {
+  const old = await oldLibrary();
   const { file } = sandbox(five());
   const before = old.open(file, A);
   old.edit(before, { op: 'replace', chunk: before.ids[0].id, text: 'by 0.1.0' }, A);
@@ -805,9 +809,7 @@ test('a ledger made by 0.1.0 verifies and takes new lines, and 0.1.0 verifies on
 });
 
 test('a ledger made by 0.1.0 is continued with tracked edits', { skip: !OLD && 'no v0.1.0 tag here' }, async () => {
-  const dir = tmp();
-  for (const f of OLD) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), git(['show', `v0.1.0:${f}`])); }
-  const old = await import(pathToFileURL(path.join(dir, 'src', 'index.js')).href);
+  const old = await oldLibrary();
   const settings = [{ name: 'word/settings.xml', data: Buffer.from('<w:settings><w:trackRevisions/></w:settings>') }];
   const { file } = sandbox(miniDocx(['one', 'two', 'three'].map(ind).join(''), {}, settings));
   const first = old.open(file, A);
@@ -821,9 +823,7 @@ test('a ledger made by 0.1.0 is continued with tracked edits', { skip: !OLD && '
 });
 
 test('a ledger made by 0.1.0 with a paragraph now read differently: every edit is refused, on that paragraph and on others', { skip: !OLD && 'no v0.1.0 tag here' }, async () => {
-  const dir = tmp();
-  for (const f of OLD) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), git(['show', `v0.1.0:${f}`])); }
-  const old = await import(pathToFileURL(path.join(dir, 'src', 'index.js')).href);
+  const old = await oldLibrary();
   const run = (words) => `<w:r><w:t>${words}</w:t></w:r>`;
   const gt = '<w:p><w:r><w:t w:x="a>b">hi</w:t></w:r></w:p>'; // 0.1.0 reads `b">hi`
   const commented = `<!--<w:p>${run('no')}</w:p>--><w:p>${run('hi')}</w:p>`; // 0.1.0 reads two paragraphs, now one

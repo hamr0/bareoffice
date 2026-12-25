@@ -16,8 +16,15 @@
 ### Fixed
 
 - A tab, line break or non-breaking hyphen deleted with Track Changes is no
-  longer read as text. A ledger made while such a one was open no longer
-  matches its document: move it away and `open` again.
+  longer read as text, nor is a `<w:t>` inside `<w:del>`.
+- A `>` inside a quoted attribute value no longer leaks into the text or hides
+  a tab, line break or non-breaking hyphen. Tags inside comments, CDATA
+  sections and processing instructions are no longer read. Tab stops are no
+  longer read as tabs when `<w:pPr>` has a space in it or a comment before it.
+- `edit` refuses a document whose log was begun under the older reading, with
+  nothing written; `verify` reports that the root or the paragraph count
+  differs. You can move that document's log out of the store (keep it) and
+  `open` the document again to start a new one.
 - `history` and `open` on a log line that is JSON but not a ledger line say
   which line it is and to run `verify`, not a `TypeError`.
 - A document with a character reference beyond Unicode (`&#x110000;` and up) is
