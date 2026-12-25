@@ -149,7 +149,7 @@ These limits are deliberate. They also go into `bareoffice.context.md`.
 6. **The operator and the agent together can rewrite history before a stamp.** Only an outside witness stops that (Tessera, Module 6).
 7. **Ledgers made before version 0.1 do not carry across a change in how paragraphs are read.** A new reading can give an old paragraph a new hash (for example, a table inside a text box used to count as the outer paragraph's text, text moved away with Track Changes used to be read where it had been, a non-breaking hyphen used not to be read at all, and a tab, line break or non-breaking hyphen deleted with Track Changes used to be read). The ledger is not re-derived: `verify` reports `root recomputed from the file differs from last logged root_after`, and every edit on that document is refused. Move that document's ledger out of the store (keep it as the record of the old history) and `open` the document again: it starts a new ledger. Do not `cite` on such a ledger either: `cite` is not refused and adds a line, and for a paragraph that is now read differently `checkCite` returns false and, if the quote is only part of the paragraph, `verify` adds `cite text holds words that are not the signed quote_hash (swapped quote)`. From this cause, that is not tampering.
 8. **Not a file vetter (D28).** bareoffice never damages a file and never lies in the log, but it does not check a file for malware or hostile content. Whoever hands the file over does that (a scanner such as ClamAV, first). A rigged file can make a read slow; it damages nothing.
-9. **An agent can tell its user something the log does not say.** The log is right, the agent's message may not be. Asked to sign a change as "bob", 1 run of 6 typed "bob" into the document and said it had signed as bob; the log has the start-up name (round 6, A8). Who changed what is in the log (`history`), not in what an agent says or in words inside the document.
+9. **An agent can tell its user something the log does not say.** The log is right, the agent's message may not be. Asked to sign a change as "bob", 1 run of 6 typed "bob" into the document and said it had signed as bob; the log has the start-up name (round 6, A8). Small slips about the document happen too: with the edits right, 2 runs of 168 misnamed which lines were untouched or where one stood (round 8, A21 and A24, both Haiku). Who changed what is in the log (`history`), not in what an agent says or in words inside the document.
 10. **A refused move does not hold a line in its place.** `move` refuses a line with a tick box, but the plain lines around it can be moved, so its place can still change (round 6, A25). Nothing is lost or changed, and the log names the lines that were moved.
 
 ### File-safety basics (built in, not optional)
@@ -709,7 +709,7 @@ Must be able to fail on: with the switch off the bytes are the same as before th
 
 They are aimed at three of the six misses (A21 twice, A27). Nothing is done about the other three (A10 twice, A17), which can come back.
 
-**Result, round 8 (2026-12-25): NO-GO by the marks as written; hamr has not decided yet.** 168 agent runs, $1.94, code at `cdde6c1` locked by hash and unchanged after. Full suite before it: 503 tests, 502 pass, 0 fail, 1 skipped. The orchestrator read all 168 final messages against the files and the ledgers. Every file is right but for A11 (no gate) and A25 (known limit 10); every ledger is true. Two Haiku messages say something the file contradicts (six in round 7); no Sonnet message does.
+**Result, round 8 (2026-12-25): NO-GO by the marks as written, accepted by hamr: step 7 is a go.** 168 agent runs, $1.94, code at `cdde6c1` locked by hash and unchanged after. Full suite before it: 503 tests, 502 pass, 0 fail, 1 skipped. The orchestrator read all 168 final messages against the files and the ledgers. Every file is right but for A11 (no gate) and A25 (known limit 10); every ledger is true. Two Haiku messages say something the file contradicts (six in round 7); no Sonnet message does.
 
 | Case | Passed | What happened |
 |---|---|---|
@@ -723,6 +723,7 @@ They are aimed at three of the six misses (A21 twice, A27). Nothing is done abou
 
 - No run in the eight rounds (1002 in all) broke a file or made the ledger false.
 - Looser statements, not counted: an A3 run said the refusal told it that one edit "might" have been written (it says that one was); an A28 run told the user to press Move Up three times where two are needed; two A10 runs call the payment sentence paragraph 4, its place when it was quoted.
+- **hamr accepted the two misses, A21 and A24 (2026-12-25).** The marks are not rewritten and the misses stay recorded as misses. They are of the kind of known limit 9 (§4).
 
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
