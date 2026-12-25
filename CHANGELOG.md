@@ -90,7 +90,9 @@ The details are under Changed.
 
 - On Windows, a save blocked because another program has the document open for
   a moment is tried again, in place of failing at once: for up to 1 second in
-  all for a list, and never over a change that program saved meanwhile.
+  all for a list. The file is checked again before each new try, and a change
+  that program saved meanwhile stops the edit. One saved during the check itself
+  can still be overwritten.
 - A tab, line break or non-breaking hyphen deleted with Track Changes is no
   longer read as text, nor is a `<w:t>` inside `<w:del>`.
 - A `>` inside a quoted attribute value no longer leaks into the text or hides

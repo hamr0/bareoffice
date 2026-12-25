@@ -472,7 +472,7 @@ The two rare XML shapes below come after step 7, or sooner if a real file has on
 
 **Step 2 built (2026-12-24).** `read(doc, from, to)` returns chunk ID, address and text, with no paging: pages are the server's job. `edit` takes one edit or a list; it still returns nothing, and one edit behaves as before.
 
-- Every edit of a list is checked in memory before anything is written, and one bad edit leaves file, ledger and handle as they were. Then each gets its ledger line and its file write, under one lock. Just before each line the file is checked again, so another program's change is never overwritten; the error then says how many edits were written.
+- Every edit of a list is checked in memory before anything is written, and one bad edit leaves file, ledger and handle as they were. Then each gets its ledger line and its file write, under one lock. Just before each line the file is checked again, and another program's change stops the list; the error then says how many edits were written. A change saved between that check and the file write is not seen and is overwritten: a few milliseconds for a normal document, up to a second or more for one of 100 MB.
 - Proof: 330 tests, 329 pass, 0 fail, 1 skipped; walk 16 of 16. The orchestrator's own random test: 2,397 lists (6,107 edits) gave the same bytes as the same edits one by one, and 3,031 refused lists left no trace.
 - Speed on the 1500-paragraph document, median of three: 20 edits in one call 1.3 s against 1.7 s one by one; 50 edits 3.3 s against 4.1 s. Nearly all of it is computing, not writing, so one file write per edit costs next to nothing (measured in memory-backed temp storage, not on a disk). Half of the computing is the Merkle root, worked out twice per edit where once would do.
 
