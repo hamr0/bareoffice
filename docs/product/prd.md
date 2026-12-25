@@ -256,7 +256,7 @@ The library lives in `src/`: 1636 lines (2026-12-23), zero runtime dependencies.
 - **Extra guards:** control characters and lone surrogates are refused in new text; log hashes are shape-checked before any path is built (a tampered log can't make `history` read `../../key`); files over 128 MB are refused; the actor can't be `unknown`; macros are detected by extension, by part and by content type.
 - **Every new guard was broken on purpose and seen to go red.**
 - **Speed** (1500 paragraphs): first open 264 ms, open again 116 ms, edit 157 ms, cite 72 ms, verify 142 ms.
-- **Opened in Word (hamr, 2026-12-23):** two edited copies, one made by Word 16 and the test fixture, show every edit in the right place (text box, emoji, table cell, inserts, delete). It also showed a fault: see "Two changes in one paragraph" in §7.1. CI (2026-12-23, `d784d4b`) passed on Linux and Windows with Node 22 and 24, and on macOS with Node 24; macOS with Node 22 has not run.
+- **Opened in Word (hamr, 2026-12-23):** two edited copies, one made by Word 16 and the test fixture, show every edit in the right place (text box, emoji, table cell, inserts, delete). It also showed a fault: see "Two changes in one paragraph" in §7.1. CI (2026-12-23, `d784d4b`) passed on Linux and Windows with Node 22 and 24, and on macOS with Node 24; macOS with Node 22 had not run then; it has passed since (CI, `35cddcb`).
 
 ---
 
@@ -472,7 +472,7 @@ The two rare XML shapes below come after step 7, or sooner if a real file has on
 
 **Step 2 built (2026-12-24).** `read(doc, from, to)` returns chunk ID, address and text, with no paging: pages are the server's job. `edit` takes one edit or a list; it still returns nothing, and one edit behaves as before.
 
-- Every edit of a list is checked in memory before anything is written, and one bad edit leaves file, ledger and handle as they were. Then each gets its ledger line and its file write, under one lock. Just before each line the file is checked again, and another program's change stops the list; the error then says how many edits were written. A change saved between that check and the file write is not seen and is overwritten: a few milliseconds for a normal document, up to a second or more for one of 100 MB.
+- Every edit of a list is checked in memory before anything is written, and one bad edit leaves file, ledger and handle as they were. Then each gets its ledger line and its file write, under one lock. Just before each line the file is checked again, and another program's change stops the list; the error then says how many edits were written. A change saved between that check and the file write is not seen and is overwritten: a few milliseconds for a normal document, up to a second or more for one of 100 MB. On Windows a save refused because another program has the file open is tried again, for up to 1 second in all for a list, with the file checked before each new try.
 - Proof: 330 tests, 329 pass, 0 fail, 1 skipped; walk 16 of 16. The orchestrator's own random test: 2,397 lists (6,107 edits) gave the same bytes as the same edits one by one, and 3,031 refused lists left no trace.
 - Speed on the 1500-paragraph document, median of three: 20 edits in one call 1.3 s against 1.7 s one by one; 50 edits 3.3 s against 4.1 s. Nearly all of it is computing, not writing, so one file write per edit costs next to nothing (measured in memory-backed temp storage, not on a disk). Half of the computing is the Merkle root, worked out twice per edit where once would do.
 
