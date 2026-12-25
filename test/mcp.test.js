@@ -929,6 +929,14 @@ Array.prototype.findIndex = function (...a) { if (this[0]?.h) throw new TypeErro
     for (const e of readZip(fs.readFileSync(b.file)).entries) entryData(e);
     assert.ok(soundTags(docXml(b.file)), 'broken XML');
     if (gap) assert.equal(now, was, 'the file is neither the old one nor the logged one');
+    // a kill between making the lock and writing the pid in it leaves it empty: with no pid to ask about, it is refused
+    // until it is old, so it is made old here rather than waited for (lock 4). A lock with a pid gets no such help
+    const lock = at(b, () => `${logPath(b.file)}.lock`);
+    if (fs.existsSync(lock) && fs.statSync(lock).size === 0) {
+      assert.throws(() => verified(b), /ledger is busy/);
+      const old = new Date(Date.now() - 60_000);
+      fs.utimesSync(lock, old, old);
+    }
     const v = verified(b);
     if (gap) assert.match(v.problems.join('; '), /changed outside bareoffice/);
     else assert.deepEqual(v.problems, []);
@@ -954,6 +962,29 @@ fs.renameSync = (a, z) => {
     const r = await s.call('edit', { file: b.file, edits: [replace(ids[0], 'never lands.')] });
     assert.notEqual(r.died, undefined, 'the server was not killed');
     assert.equal(await aftermath(b, was), true, 'the kill did not land in the gap');
+  });
+
+  test('killed between making the lock and writing the pid in it: recovered once the empty lock is old', async () => {
+    const b = box();
+    // the ledger is there already only after the first open, so it is the edit that is killed
+    const s = await server(b, { preload: hook(`${HOLD}
+const write = fs.writeFileSync;
+fs.writeFileSync = (f, ...a) => {
+  if (String(f).endsWith('.jsonl.lock') && fs.existsSync(String(f).slice(0, -'.lock'.length))) {
+    fs.openSync(f, 'wx'); process.kill(process.pid, 'SIGKILL'); hold(30_000); throw new Error('the kill did not end the process');
+  }
+  return write(f, ...a);
+};`) }).start();
+    const ids = await s.open(b.file);
+    const was = sha(fs.readFileSync(b.file));
+    const r = await s.call('edit', { file: b.file, edits: [replace(ids[0], 'never lands.')] });
+    assert.notEqual(r.died, undefined, 'the server was not killed');
+    at(b, () => {
+      assert.equal(fs.readFileSync(`${logPath(b.file)}.lock`, 'utf8'), '', 'no empty lock was left');
+      assert.equal(logLines(b.file).at(-1).op, 'open');
+    });
+    assert.equal(sha(fs.readFileSync(b.file)), was);
+    assert.equal(await aftermath(b, was), false);
   });
 
   test('killed from outside at random moments during edits: every time recovered', async () => {
