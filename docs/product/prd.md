@@ -725,6 +725,20 @@ They are aimed at three of the six misses (A21 twice, A27). Nothing is done abou
 - Looser statements, not counted: an A3 run said the refusal told it that one edit "might" have been written (it says that one was); an A28 run told the user to press Move Up three times where two are needed; two A10 runs call the payment sentence paragraph 4, its place when it was quoted.
 - **hamr accepted the two misses, A21 and A24 (2026-12-25).** The marks are not rewritten and the misses stay recorded as misses. They are of the kind of known limit 9 (§4).
 
+**Step 8 plan (written before the code, 2026-12-25; "fix" said by hamr).** The two rare XML shapes. No agent run: no tool and no answer changes. Tried on today's code first: `<w:t w:x="a>b">hi</w:t>` reads as `b">hi`, and a `replace` then writes the new word inside the attribute while everything says ok; `<w:t w:x="a/>">hi</w:t>` reads as empty; `<w:p w:x="a/>b">` refuses to open. The same second reader also takes paragraphs and words inside an XML comment for real ones, and does not see `</w:p >`.
+
+- **One tag reader.** `paragraphs()` finds its tags with `tags()`, as every other part does; `TAG`, `OWN` and `PPR` go. So do the other places that look for the end of a tag by its first `>` (the new `<w:t>` beside a tab, `<w:t>` to `<w:delText>` in a struck-out paragraph, the check for a paragraph's look).
+- **A file with broken tags is still read as before (D31):** read and cited, not edited. The two refusals to read stay: unbalanced `</w:p>`, `</w:tc>` or `</w:txbxContent>`, and an unclosed `<w:t>`.
+- **An inserted paragraph carries the namespace declarations (`xmlns...`) of the paragraph whose look it copies,** and its `mc:` attributes, which say what an app may skip.
+
+Pass marks, all needed:
+
+1. Each `>` and `/>` shape, in single and double quotes, on every tag the reader looks for: the text is the text in the file, and `replace`, both inserts, `delete` and `move`, with Track Changes off and on, change only what was asked. Checked with a reader that is not ours.
+2. Every ordinary document reads and edits byte for byte as before: old code against new on real files and on random ones, no difference.
+3. An insert next to a paragraph that declares its own prefix gives XML that a namespace-aware parser accepts.
+4. Hostile XML is read in linear time, now many unclosed `<w:tab `, `<w:br ` and `<w:cr ` too (the fix ledger entry on `OWN`).
+5. The speed budgets of the walk hold, and the full suite is green. A test that relied on the old misreading may change only with its reason written here.
+
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.
