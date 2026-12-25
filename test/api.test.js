@@ -819,3 +819,28 @@ test('a ledger made by 0.1.0 is continued with tracked edits', { skip: !OLD && '
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
   assert.deepEqual(old.verify(file), { ok: true, problems: [] });
 });
+
+test('a ledger made by 0.1.0 with a paragraph now read differently: every edit is refused, on that paragraph and on others', { skip: !OLD && 'no v0.1.0 tag here' }, async () => {
+  const dir = tmp();
+  for (const f of OLD) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), git(['show', `v0.1.0:${f}`])); }
+  const old = await import(pathToFileURL(path.join(dir, 'src', 'index.js')).href);
+  const run = (words) => `<w:r><w:t>${words}</w:t></w:r>`;
+  const gt = '<w:p><w:r><w:t w:x="a>b">hi</w:t></w:r></w:p>'; // 0.1.0 reads `b">hi`
+  const commented = `<!--<w:p>${run('no')}</w:p>--><w:p>${run('hi')}</w:p>`; // 0.1.0 reads two paragraphs, now one
+  for (const [label, odd] of [['another hash', gt], ['another count', commented]]) {
+    const { file } = sandbox(miniDocx(`${odd}${['two', 'three'].map(ind).join('')}`));
+    old.open(file, A);
+    const doc = bo.open(file, A);
+    const [misread, other, last] = bo.read(doc).map((p) => doc.ids.find((x) => x.id === p.chunk).id);
+    const mismatch = bo.verify(file);
+    assert.equal(mismatch.ok, false, label);
+    const ops = [
+      ...[misread, other].flatMap((chunk) => [
+        { op: 'replace', chunk, text: 'new words' }, { op: 'insertAfter', chunk, text: 'new words' }, { op: 'delete', chunk }, mv('moveAfter', chunk, last),
+      ]),
+      [{ op: 'replace', chunk: other, text: 'new words' }, { op: 'delete', chunk: misread }],
+    ];
+    for (const op of ops) refused(file, () => bo.edit(doc, op, A), /^Error: this document's log was begun by an older bareoffice/);
+    assert.deepEqual(bo.verify(file), mismatch, label);
+  }
+});

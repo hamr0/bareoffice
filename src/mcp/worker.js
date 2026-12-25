@@ -4,7 +4,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { isBug } from '../guard.js';
 import { setWriteGate } from '../store.js';
 import { setUnzipGate } from '../zip.js';
-import { createTools, FREE, WRITING, STOPPED, UNZIPPING } from './tools.js';
+import { createTools, answer, FREE, WRITING, STOPPED, UNZIPPING } from './tools.js';
 
 const MAX_MESSAGE = 2000;
 const STOP = 'the call was stopped: nothing is written';
@@ -14,7 +14,6 @@ const docs = workerData.docs;
 const tools = createTools(workerData.config, docs);
 // What the server has of each handle: `open` makes a new handle, and a write gives its handle a new chunk list.
 const sent = new WeakMap([...docs.values()].map((d) => [d, d.ids]));
-const answer = (/** @type {string} */ text, /** @type {boolean} */ isError) => ({ content: [{ type: 'text', text }], isError });
 
 port.on('message', (/** @type {{name: string, args: any, flag: Int32Array}} */ { name, args, flag }) => {
   setWriteGate(() => {

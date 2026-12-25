@@ -9,7 +9,7 @@ import { checkActor, guardPath } from '../guard.js';
 import { VERSION } from '../store.js';
 import { createProtocol, serve } from './protocol.js';
 import { validate } from './schema.js';
-import { createTools, FREE, WRITING, STOPPED, UNTRUSTED } from './tools.js';
+import { createTools, answer, FREE, WRITING, STOPPED, UNTRUSTED } from './tools.js';
 
 // The tests shorten the limit with a global, which only code loaded into this process can set: no argument, no variable.
 const limit = () => /** @type {any} */ (globalThis).bareofficeTestLimitMs ?? 10_000;
@@ -34,7 +34,6 @@ try { config = settings(process.argv.slice(2)); } catch (e) {
 }
 
 const tools = createTools(config); // the list and the input schemas; nothing runs in this thread
-const answer = (/** @type {string} */ text, /** @type {boolean} */ isError) => ({ content: [{ type: 'text', text }], isError });
 const stop = new AbortController();
 
 /** The open documents, as they were after the last finished call. @type {Map<string, import('../types.js').Doc>} */

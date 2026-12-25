@@ -517,14 +517,9 @@ export function paragraphs(xml) {
     }
   }
   if (stack.length) throw new Error('unclosed <w:p>, <w:tc> or <w:txbxContent>');
-  const isGone = (/** @type {number} */ at) => { // binary search: the ranges are apart and in order
-    let lo = 0;
-    let hi = gone.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (gone[mid][1] < at) lo = mid + 1; else hi = mid;
-    }
-    return lo < gone.length && gone[lo][0] < at;
+  const isGone = (/** @type {number} */ at) => { // the ranges are apart and in order
+    const i = firstFrom(gone, at, (g) => g[1]);
+    return i < gone.length && gone[i][0] < at;
   };
   let inTwins = 0;
   return spans.map((p, i) => {
