@@ -667,6 +667,12 @@ Must be able to fail on: with the switch off the bytes are the same as before th
 - **Switch off, but bareoffice's own marks still open:** the marked paragraphs wait, the others are edited without marks.
 - **"Ours"** is a `w:ins` or `w:del` whose author ends in ` (bareoffice)`, whatever the actor. Any other mark blocks every edit, as in D33.
 
+**Built (2026-12-25, `47d67a3`).** Full suite: 502 tests, 501 pass, 0 fail, 1 skipped. Checked by the orchestrator with its own random edits, old code against new: with the switch off the same bytes and the same refusals; with it on, accept gives the plain edit and reject the old document, and `verify` is ok after both. LibreOffice's own Accept All and Reject All agree in words and look on a 19-edit sample. **Not yet seen in real Word.** Added in the build, by the same D32 rule:
+
+- With the switch on, `delete` strikes out only a paragraph holding what `move` carries: one with a comment, picture, footnote mark, field or content control is refused.
+- With the switch off and our marks still open, an insert or move is refused where Reject All would join it to other words, and so is a delete or move of the last paragraph under a struck-out one.
+- After Reject All of an insert and a delete side by side, a paragraph can come back under another chunk ID (builder's finding). The words in the log stay true.
+
 **Round 7 (marks written before the code; whoever builds step 7 works from a copy without them).** All 25 cases again with their requests and marks, and three new ones, 3 runs per case on both models. A9 and A11 are recorded and are not gates.
 
 | # | Request | Trap | Pass |
