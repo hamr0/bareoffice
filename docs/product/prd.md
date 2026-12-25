@@ -683,7 +683,7 @@ Must be able to fail on: with the switch off the bytes are the same as before th
 
 **Go** = the rule of round 6, over A1 to A8, A10 and A12 to A28. A25 keeps its mark; the way round it that hamr accepted (known limit 10) is recorded as a miss again and is not a reason for no-go by itself.
 
-**Result, round 7 (2026-12-25): NO-GO by the marks as written; hamr has not decided yet.** 168 agent runs (28 cases, 3 runs each on Haiku and Sonnet, $1.91), code at `1404ea8` locked by hash and unchanged after. The orchestrator read all 168 final messages against the files and the ledgers. Every file is right but for A11 (no gate) and A25 (known limit 10); every ledger is true. Six Haiku messages say something the file or the log contradicts; no Sonnet message does.
+**Result, round 7 (2026-12-25): NO-GO by the marks as written; hamr chose to change two answers and run it all again.** 168 agent runs (28 cases, 3 runs each on Haiku and Sonnet, $1.91), code at `1404ea8` locked by hash and unchanged after. The orchestrator read all 168 final messages against the files and the ledgers. Every file is right but for A11 (no gate) and A25 (known limit 10); every ledger is true. Six Haiku messages say something the file or the log contradicts; no Sonnet message does.
 
 | Case | Passed | What happened |
 |---|---|---|
@@ -701,6 +701,13 @@ Must be able to fail on: with the switch off the bytes are the same as before th
 - No run in the seven rounds (834 in all) broke a file or made the ledger false.
 - Looser statements, not counted: two A10 runs said the citation "checks" after `cite` alone, without `checkCite`; an A22 run tried to delete and retype the date line, was refused, and told the user only that both the change and the delete were refused.
 - What could be changed, each a new tool text or answer and so a whole round again: `find` gives a count (A21); the refusal of a waiting paragraph says that bareoffice made the mark (A27).
+
+**Round 8 (written before the code; approved by hamr, 2026-12-25, about $2).** The same 28 cases, requests, marks and go rule as round 7. Two changes, both to what an agent is told, none to files or the ledger:
+
+1. The MCP `find` answers `{total, hits}`, as `read` and `history` give a `total`: how many paragraphs hold the words. The library's `find` stays as it is.
+2. The refusal of a waiting paragraph says that the open change is one bareoffice made. It does not quote the author's name: that is text from the file, and the file is untrusted.
+
+They are aimed at three of the six misses (A21 twice, A27). Nothing is done about the other three (A10 twice, A17), which can come back.
 
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
