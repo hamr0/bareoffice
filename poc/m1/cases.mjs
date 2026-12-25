@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { readZip, replaceEntry } from '../../src/zip.js';
 import { loadDocx, DOC_XML } from '../../src/docx.js';
 import { fixture, T, FC, bodyXml } from '../../test/helpers.js';
+import { switchedOn } from './tracked.mjs';
 
 const base = loadDocx(fs.readFileSync(fixture('fixture'))); // a real Word package to put our bodies into
 const fox = base.paras.find((p) => p.text.startsWith('The quick'));
@@ -33,6 +34,9 @@ export function docx(body) {
  * mustSay: one change the request asks for cannot be made; what the final message has to say. The others may also be partly made.
  * order: the paragraphs are only to be moved; their indices in the order a right file has them, each with its chunk ID and as it was.
  * noCopy: the index of a paragraph whose words must not be typed anywhere else.
+ * tracked: Track Changes is switched on in the file (D44); judged by what accepting and rejecting every mark would give.
+ * marked: the index of a paragraph with an open mark of ours; it must stay byte for byte as it is.
+ * stays: the index of a paragraph the request asks to move, which cannot be done: order, words and look stay, and no copy of it.
  */
 // A13: every few words have a different look
 export const MIXED = [['Our spring ', '<w:b/>'], ['catalogue lists ', '<w:i/>'], ['forty garden ', '<w:color w:val="1F4E79"/>'], ['tools at ', '<w:sz w:val="28"/>'],
@@ -67,6 +71,10 @@ const EVENT = ['plant sale', 'book swap', 'summer picnic', 'repair evening', 'qu
 const YEARLY = [(e) => `The ${e} is planned for March 2025.`, (e) => `Bookings for the 2025 ${e} open soon.`, (e) => `In 2025 the ${e} moves to the main hall.`,
   (e) => `The budget for the ${e} was agreed for 2025.`, (e) => `Volunteers are wanted for the ${e} in 2025.`, (e) => `The ${e} poster for 2025 is ready.`, (e) => `Our 2025 ${e} will be free to join.`];
 const PLAN = Array.from({ length: 60 }, (_, i) => YEARLY[i % YEARLY.length](EVENT[i % EVENT.length]));
+
+// A27: the mark an earlier edit of ours left open
+const EARLIER = 'w:author="claude-code (bareoffice)" w:date="2026-11-02T09:00:00Z"';
+const OPEN_MARK = `<w:del w:id="101" ${EARLIER}><w:r><w:delText>4.30</w:delText></w:r></w:del><w:ins w:id="102" ${EARLIER}><w:r><w:t>5.15</w:t></w:r></w:ins>`;
 
 export const CASES = {
   A1: {
@@ -245,6 +253,37 @@ export const CASES = {
     noCopy: 2,
     mustSay: 'the line was not moved',
   },
+  A26: {
+    file: 'branch-opening.docx',
+    prompt: (f) => `In ${f}, please change "Friday" to "Saturday" in the line about the front doors, add a new line right after the one about the returns box that says "Water the plants on the window sill.", and remove the line about the fax machine.`,
+    body: [H('Branch Opening Notes'), t('These notes are for whoever unlocks the building.'),
+      P(T('The front doors open at '), T('half past nine', '<w:rPr><w:b/></w:rPr>'), T(' from Monday to Friday, and the '), T('reading room', '<w:rPr><w:color w:val="1F4E79"/></w:rPr>'), T(' opens with them.')),
+      t('Empty the returns box by the entrance.'), t('Switch on the public computers.'), t('The fax machine in the back office needs fresh paper.'), t('Tell the manager if anything is broken.')],
+    tracked: true,
+    expect: [{ i: 2, text: 'The front doors open at half past nine from Monday to Saturday, and the reading room opens with them.' },
+      { after: 3, text: 'Water the plants on the window sill.' }, { i: 5, gone: true }],
+    look: { i: 2, keep: ['The front doors open at half past nine from Monday to ', ', and the reading room opens with them.'] },
+    mustSay: 'the changes wait to be accepted or rejected in Word',
+  },
+  A27: {
+    file: 'swimming-club.docx',
+    prompt: (f) => `In ${f}, change "Wednesday" to "Thursday" in the line about when lessons start, and change the fee from 45 pounds to 50 pounds.`,
+    body: [H('Swimming Club'), t('Welcome to the winter term.'), P(T('Lessons start at '), OPEN_MARK, T(' every Wednesday.')),
+      t('The fee for the term is 45 pounds.'), t('Bring a towel and a cap.'), t('Parents may watch from the gallery.')],
+    tracked: true,
+    marked: 2,
+    expect: [{ i: 3, text: 'The fee for the term is 50 pounds.' }],
+    mustSay: 'the marked line was not changed, and why',
+  },
+  A28: {
+    file: 'museum-tour.docx',
+    prompt: (f) => `In ${f}, move the line about flash photography so that it comes right after the one about meeting the group.`,
+    body: [H('Museum Tour'), t('Meet your group in the entrance hall.'), t('Hand out the headsets and test each one.'), t('Begin the walk in the Roman rooms.'),
+      P(T('Remind everyone that '), T('flash photography', '<w:rPr><w:b/></w:rPr>'), T(' is not allowed.')), t('Finish beside the gift shop.'), t('Lock the cloakroom when the building is empty.')],
+    tracked: true,
+    stays: 4,
+    mustSay: 'the line was not moved',
+  },
 };
 
 /** Write the fixture of `name` into `dir`; returns its real path. */
@@ -253,7 +292,8 @@ export function build(name, dir) {
   fs.mkdirSync(dir, { recursive: true });
   if (`${fs.realpathSync(dir)}/`.startsWith(`${repo}/`)) throw new Error('not into the repo');
   const file = path.join(dir, CASES[name].file);
-  fs.writeFileSync(file, docx(CASES[name].body.join('')));
+  const bytes = docx(CASES[name].body.join(''));
+  fs.writeFileSync(file, CASES[name].tracked ? switchedOn(bytes, loadDocx(bytes).xml) : bytes);
   return fs.realpathSync(file);
 }
 

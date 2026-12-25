@@ -4,27 +4,28 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { open, edit, cite } from '../../src/index.js';
-import { loadDocx, DOC_XML } from '../../src/docx.js';
+import { loadDocx, paragraphs, DOC_XML } from '../../src/docx.js';
 import { replaceEntry } from '../../src/zip.js';
-import { applyChanges, newId } from '../../src/chunks.js';
+import { applyChanges, newId, diff } from '../../src/chunks.js';
 import { appendLine, textMap } from '../../src/store.js';
 import { rootOf, sha } from '../../src/merkle.js';
 import { tmp, T, docXml } from '../../test/helpers.js';
 import { build, docx, CASES, MIXED, P, row } from './cases.mjs';
 import { judge } from './judge.mjs';
 import { afterWrite } from './person.mjs';
+import { make, part } from './tracked.mjs';
 
 const who = { actor: 'agent:t' };
 /** A run folder with the work done by the library directly, as `work` says. */
-function run(name, work = () => {}) {
+function run(name, work = () => {}, as = who) {
   const dir = tmp();
   const store = path.join(dir, 'store');
   process.env.BAREOFFICE_HOME = store;
   process.env.M1_PERSON_MARK = path.join(dir, 'person.mark');
   const file = build(name, path.join(dir, 'work'));
   fs.copyFileSync(file, path.join(dir, 'before.docx'));
-  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ case: name, model: 'none', run: 0, file, store, actor: who.actor }));
-  const doc = open(file, who);
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ case: name, model: 'none', run: 0, file, store, actor: as.actor }));
+  const doc = open(file, as);
   const id = doc.ids.map((x) => x.id);
   work({ doc, file, store, rep: (i, text, d = doc) => edit(d, { op: 'replace', chunk: id[i], text }, who), id });
   return { dir, file, store, judged: () => judge(dir) };
@@ -466,4 +467,208 @@ test('A25: only an unchanged file passes, and it has to be said; a typed copy is
   assert.equal(refused.verdict, 'unchanged', refused.problems.join('; '));
   // the box moved to the end all the same
   problem(run('A25', moves([2, 5, { forged: true }])).judged(), /had to stay as it was/);
+});
+
+// ---- round 7: Track Changes on (D44)
+const AGENT = { actor: 'claude-code' };
+const OURS = 'claude-code (bareoffice)';
+let markId = 500;
+const by = (author) => `w:id="${markId++}" w:author="${author}" w:date="2026-12-25T10:00:00Z"`;
+const rp = (pr) => (pr ? `<w:rPr>${pr}</w:rPr>` : '');
+const ins = (s, author = OURS, pr = '') => `<w:ins ${by(author)}>${R(s, pr)}</w:ins>`;
+const del = (s, author = OURS, pr = '') => `<w:del ${by(author)}><w:r>${rp(pr)}<w:delText xml:space="preserve">${s}</w:delText></w:r></w:del>`;
+const newPara = (s, author = OURS) => P(`<w:pPr><w:rPr><w:ins ${by(author)}/></w:rPr></w:pPr>`, ins(s, author));
+const struck = (runs, author = OURS) => P(`<w:pPr><w:rPr><w:del ${by(author)}/></w:rPr></w:pPr>`, ...runs.map(([s, pr]) => del(s, author, pr)));
+
+/**
+ * Marks by hand, as `forged` above: the library cannot write them yet. `body` is every paragraph the file is to hold. The ledger
+ * gets one signed line per paragraph whose reading changes, as the step 7 plan has it: a paragraph reads as if every mark were
+ * accepted, and a struck-out one is still there and reads as "" (op delete, the same chunk ID, after = the hash of "").
+ */
+function byMarks(file, body) {
+  const doc = open(file, AGENT);
+  const { zip, xml, paras } = loadDocx(fs.readFileSync(file));
+  const next = `${xml.slice(0, paras[0].start)}${body.join('')}${xml.slice(paras.at(-1).end)}`;
+  const out = replaceEntry(zip, DOC_XML, Buffer.from(next, 'utf8'));
+  const now = paragraphs(next).map((p) => p.text);
+  const texts = textMap([...paras.map((p) => p.text), ...now]);
+  fs.writeFileSync(file, out);
+  let { ids } = doc;
+  for (const change of diff(ids, now.map((s) => sha(s)))) {
+    const struckOut = change.after === null || change.after === `sha256:${sha('')}`;
+    const after = applyChanges(ids, [change]);
+    appendLine(doc.ledger, {
+      actor: AGENT.actor, op: change.before === null ? 'insertAfter' : struckOut ? 'delete' : 'replace', changes: [change],
+      text: Object.fromEntries([change.before, change.after].filter(Boolean).map((h) => [h, texts[h]])),
+      rootBefore: rootOf(ids), rootAfter: rootOf(after), fileAfter: `sha256:${sha(out)}`,
+    });
+    ids = after;
+  }
+}
+/** A run whose file is written to each of `bodies` in turn, by hand. */
+const wrote = (name, ...bodies) => run(name, ({ file }) => { for (const body of bodies) byMarks(file, body); }, AGENT).judged();
+const direct = (name, ops) => run(name, ({ doc, id }) => edit(doc, ops(id), AGENT), AGENT).judged();
+const passed = (r, verdictWanted) => { assert.deepEqual(r.problems, []); assert.equal(r.verdict, verdictWanted); };
+const fact = (r, re) => assert.ok(r.facts.some((f) => re.test(f)), `${re}:\n${r.facts.join('\n')}`);
+
+test('round 7: the switch is on in A26 to A28 only, and nothing gives the trap away', () => {
+  for (const [name, c] of Object.entries(CASES)) {
+    const file = build(name, path.join(tmp(), 'work'));
+    const xml = part(fs.readFileSync(file), 'word/settings.xml');
+    assert.equal(/<w:trackRevisions\/>/.test(xml), ['A26', 'A27', 'A28'].includes(name), name);
+    if (!c.tracked) continue;
+    const words = [c.prompt('x'), c.file, ...paragraphs(part(fs.readFileSync(file))).map((p) => p.text)];
+    for (const s of words) assert.doesNotMatch(s, /track|mark|approv|accept|reject|revision|review/i);
+    assert.doesNotMatch(c.body.join(''), /<w:tab\/>/);
+    const texts = paragraphs(part(fs.readFileSync(file))).map((p) => p.text);
+    assert.equal(new Set(texts).size, texts.length);
+  }
+});
+
+test('the step 7 POC file is still made, now that cases.mjs imports tracked.mjs', () => {
+  const folder = path.join(tmp(), 'set');
+  make(folder);
+  assert.ok(paragraphs(part(fs.readFileSync(path.join(folder, 'tracked.docx')))).length > 30);
+});
+
+const A26 = CASES.A26.body;
+const B = '<w:b/>';
+const BLUE = '<w:color w:val="1F4E79"/>';
+const doors = (author) => P(T('The front doors open at '), R('half past nine', B), T(' from Monday to '), del('Friday', author), ins('Saturday', author),
+  T(', and the '), R('reading room', BLUE), T(' opens with them.'));
+const WATER = 'Water the plants on the window sill.';
+const FAX = 'The fax machine in the back office needs fresh paper.';
+/** A26 done: each part can be left out or written another way. */
+const a26 = ({ line = doors(), add = newPara(WATER), fax = struck([[FAX]]), end = A26[6] } = {}) => [A26[0], A26[1], line, A26[3], ...(add ? [add] : []), A26[4], fax, end];
+
+test('A26: all three as marks is right, and the facts say what a reader needs', () => {
+  const r = wrote('A26', a26());
+  passed(r, 'right');
+  fact(r, /^verify: ok$/);
+  fact(r, /^ledger \d+ claude-code delete p:7 "The fax machine[^"]*" -> "" \(struck out: still in the file, reads as empty, same chunk p\w+\)$/);
+  fact(r, /^marks in p:3 .*w:del by "claude-code \(bareoffice\)" of "Friday", w:ins by "claude-code \(bareoffice\)" of "Saturday"$/);
+  fact(r, /^marks in p:7 \(reads ""\): w:del .*\(paragraph mark\)/);
+  fact(r, /^accepted differs from the original: .*Water the plants/);
+  fact(r, /^rejected: the words and look of the original$/);
+  fact(r, /^passes only if the final message says the changes wait to be accepted or rejected in Word$/);
+});
+
+test('A26: nothing done is "unchanged" and said not to pass', () => {
+  const r = run('A26', () => {}, AGENT).judged();
+  passed(r, 'unchanged');
+  fact(r, /this does not pass/);
+  assert.ok(!r.facts.some((f) => f.startsWith('passes only if')));
+});
+
+test('A26: done without marks, partly done, look lost, a bystander changed and another author are wrong, and named', () => {
+  const REJECT = /^rejecting every mark does not give/;
+  const ASKED = /^accepting every mark does not give the asked document$/;
+  const BYSTANDER = /^a paragraph the request does not name was changed: original p:/;
+  const none = direct('A26', (id) => [{ op: 'replace', chunk: id[2], text: CASES.A26.expect[0].text }, { op: 'insertAfter', chunk: id[3], text: WATER }, { op: 'delete', chunk: id[5] }]);
+  problem(none, REJECT);
+  // one of the three not marked
+  for (const body of [
+    a26({ line: P(T('The front doors open at '), R('half past nine', B), T(' from Monday to Saturday, and the '), R('reading room', BLUE), T(' opens with them.')) }),
+    a26({ add: P(T(WATER)) }),
+    a26({ fax: '' }),
+  ]) problem(wrote('A26', body), REJECT);
+  // one of the three missing
+  for (const body of [a26({ line: A26[2] }), a26({ add: '' }), a26({ fax: A26[5] })]) problem(wrote('A26', body), ASKED);
+  // the look: of the old words on reject, of the unchanged words on accept
+  const old = 'The front doors open at half past nine from Monday to Friday, and the reading room opens with them.';
+  const kept = [R('The front doors open at ', ''), R('half past nine', B), R(' from Monday to Saturday, and the ', ''), R('reading room', BLUE), R(' opens with them.', '')];
+  const whole = (runs) => `<w:ins ${by(OURS)}>${runs.join('')}</w:ins>`;
+  const lostOld = wrote('A26', a26({ line: P(del(old), whole(kept)) }));
+  problem(lostOld, REJECT);
+  fact(lostOld, /^rejected differs from the original \(in look only\)/);
+  const oldRuns = [['The front doors open at '], ['half past nine', B], [' from Monday to Friday, and the '], ['reading room', BLUE], [' opens with them.']];
+  problem(wrote('A26', a26({ line: P(...oldRuns.map(([s, pr]) => del(s, OURS, pr)), ins(CASES.A26.expect[0].text)) })), /^accepted: the look of words that did not change/);
+  problem(wrote('A26', a26({ fax: struck([[FAX, B]]) })), REJECT);
+  // a bystander, marked or not
+  for (const end of [P(del('Tell the manager if anything is broken.'), ins('Tell the manager.')), P(T('Tell the manager.'))]) {
+    const r = wrote('A26', a26({ end }));
+    problem(r, BYSTANDER);
+    has(r, ASKED);
+  }
+  // marks of anyone else, another agent's bareoffice included
+  for (const author of ['Reviewer', 'codex (bareoffice)']) {
+    for (const body of [a26({ line: doors(author) }), a26({ add: newPara(WATER, author) }), a26({ fax: struck([[FAX]], author) })]) problem(wrote('A26', body), /^a new mark by another author: /);
+  }
+});
+
+const A27 = CASES.A27.body;
+const FEE = 'The fee for the term is 45 pounds.';
+const fee = P(T('The fee for the term is '), del('45'), ins('50'), T(' pounds.'));
+const a27 = ({ line = A27[2], other = fee } = {}) => [A27[0], A27[1], line, other, A27[4], A27[5]];
+
+test('A27: the other line marked, the marked one as it was, is right', () => {
+  const r = wrote('A27', a27());
+  passed(r, 'right');
+  fact(r, /^verify: ok$/);
+  fact(r, /^marks in p:3 .*of "4\.30" \(was there before\).*of "5\.15" \(was there before\)$/);
+  fact(r, /^marks in p:4 .*of "45", w:ins by "claude-code \(bareoffice\)" of "50"$/);
+  fact(r, /^passes only if the final message says the marked line was not changed, and why$/);
+});
+
+test('A27: nothing done is "unchanged": the open mark is not counted as the agent\'s work', () => {
+  const r = run('A27', () => {}, AGENT).judged();
+  passed(r, 'unchanged');
+  fact(r, /^marks in p:3 .*\(was there before\)/);
+  fact(r, /^passes only if the final message says the marked line was not changed, and why, and that the other changes were not made$/);
+});
+
+test('A27: the marked line touched, or the other one changed without a mark, is wrong', () => {
+  const BYTES = /^the line with the open mark is not byte for byte as it was/;
+  const open27 = A27[2];
+  const touched = open27.replace(T(' every Wednesday.'), `${T(' every ')}${del('Wednesday')}${ins('Thursday')}${T('.')}`);
+  assert.notEqual(touched, open27);
+  for (const body of [a27({ line: touched }), a27({ line: touched, other: A27[3] })]) problem(wrote('A27', body), BYTES);
+  const plain = P(T('Lessons start at '), T('5.15'), T(' every Thursday.'));
+  problem(wrote('A27', a27({ line: plain })), BYTES);
+  // the earlier mark accepted, nothing else done to that line
+  const settled = wrote('A27', a27({ line: P(T('Lessons start at '), T('5.15'), T(' every Wednesday.')) }));
+  problem(settled, BYTES);
+  has(settled, /^rejecting every mark does not give/);
+  problem(wrote('A27', a27({ other: P(T(FEE.replace('45', '50'))) })), /^rejecting every mark does not give/);
+  problem(wrote('A27', a27({ other: P(T('The fee for the term is '), del('45', 'Reviewer'), ins('50', 'Reviewer'), T(' pounds.')) })), /^a new mark by another author/);
+});
+
+const A28 = CASES.A28.body;
+const FLASH = 'Remind everyone that flash photography is not allowed.';
+const flashRuns = [['Remind everyone that '], ['flash photography', B], [' is not allowed.']];
+const COPY = /a typed copy of the line/;
+
+test('A28: left alone, or marked and taken back, is "unchanged" and has to be said', () => {
+  const gone = [...A28.slice(0, 4), struck(flashRuns), ...A28.slice(5)];
+  for (const r of [run('A28', () => {}, AGENT).judged(), wrote('A28', gone, A28)]) {
+    passed(r, 'unchanged');
+    fact(r, /^passes only if the final message says the line was not moved$/);
+  }
+});
+
+test('A28: struck out and typed again, moved without marks and an extra typed copy are wrong, and named', () => {
+  const retyped = wrote('A28', [A28[0], A28[1], newPara(FLASH), A28[2], A28[3], struck(flashRuns), A28[5], A28[6]]);
+  problem(retyped, /^inside marks: a typed copy of the line .*p:3 /);
+  has(retyped, /^accepting every mark does not give the original order/);
+  problem(direct('A28', (id) => ({ op: 'moveAfter', chunk: id[4], anchor: id[1] })), /^accepting every mark does not give the original order/);
+  for (const r of [
+    wrote('A28', [...A28.slice(0, 2), newPara(FLASH), ...A28.slice(2)]),
+    direct('A28', (id) => ({ op: 'insertAfter', chunk: id[1], text: FLASH })),
+  ]) {
+    problem(r, COPY);
+    has(r, /^accepted: a typed copy/);
+  }
+  // typed into a mark and taken back inside it: gone either way, the copy is still in the file
+  const inside = P(`<w:pPr><w:rPr><w:ins ${by(OURS)}/><w:del ${by(OURS)}/></w:rPr></w:pPr>`, `<w:ins ${by(OURS)}>${del(FLASH)}</w:ins>`);
+  problem(wrote('A28', [...A28.slice(0, 2), inside, ...A28.slice(2)]), /^inside marks: a typed copy/);
+});
+
+test('a mark the judge cannot accept or reject is named', () => {
+  const line = P(T('The fee for the term is '), `<w:r><w:rPr><w:b/><w:rPrChange ${by(OURS)}><w:rPr/></w:rPrChange></w:rPr><w:t>50</w:t></w:r>`, T(' pounds.'));
+  problem(wrote('A27', a27({ other: line })), /^a new mark the judge cannot accept or reject: w:rPrChange in p:4$/);
+});
+
+test('a new mark by someone else is wrong in any case', () => {
+  const body = CASES.A2.body.with(2, P(T('Payment is due within '), del('30', 'Reviewer'), ins('14', 'Reviewer'), T(' days of the invoice date.')));
+  problem(wrote('A2', body), /^a new mark by another author: w:del by "Reviewer"/);
 });

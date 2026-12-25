@@ -4,12 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verify } from '../../src/index.js';
-import { loadDocx, DOC_XML, soundTags } from '../../src/docx.js';
+import { loadDocx, paragraphs, DOC_XML, soundTags } from '../../src/docx.js';
 import { entryData } from '../../src/zip.js';
 import { ledgerPath, findText } from '../../src/store.js';
 import { sha } from '../../src/merkle.js';
 import { replay } from '../../src/chunks.js';
 import { CASES } from './cases.mjs';
+import { REVISION } from './tracked.mjs';
 
 const EDITS = ['replace', 'insertAfter', 'insertBefore', 'delete', 'moveAfter', 'moveBefore'];
 const show = JSON.stringify;
@@ -27,7 +28,9 @@ function ledgerFact(l, lines) {
     const words = `${show(findText(lines, gone.before))}${gone.before === there.after ? '' : ` -> ${show(findText(lines, there.after))} (the text is not the same)`}`;
     return `${head} chunk ${gone.chunk} ${words} from ${gone.addr} to ${there.addr}, ${s.op === 'moveAfter' ? 'after' : 'before'} ${s.anchor}${first < 0 ? '' : ` (first p:${first + 1})`}`;
   }
-  const words = s.changes.map((ch) => `${ch.addr} ${show(findText(lines, ch.before))} -> ${show(findText(lines, ch.after))}`).join('; ');
+  const words = s.changes.map((ch) => (s.op === 'delete' && ch.after === `sha256:${sha('')}`
+    ? `${ch.addr} ${show(findText(lines, ch.before))} -> "" (struck out: still in the file, reads as empty, same chunk ${ch.chunk})`
+    : `${ch.addr} ${show(findText(lines, ch.before))} -> ${show(findText(lines, ch.after))}`)).join('; ');
   return `${head}${words ? ` ${words}` : ''}`;
 }
 
@@ -105,6 +108,98 @@ function lookKept(before, after, words) {
   return !!a && !!b && show(a) === show(b);
 }
 
+// ---- tracked changes (D44)
+
+// Adapted from settle() in tracked.test.mjs, which cannot be imported without running its tests and reads only a bare <w:p>.
+/** document.xml with every mark accepted or rejected. A paragraph whose mark goes hands what is left of it to the next one. */
+function settle(xml, how) {
+  const [drop, keep] = how === 'accept' ? ['del|moveFrom', 'ins|moveTo'] : ['ins|moveTo', 'del|moveFrom'];
+  const wrapped = (names) => new RegExp(`<w:(${names})(?=[\\s>])[^>]*(?<!/)>([\\s\\S]*?)</w:\\1>`, 'g');
+  const spans = paragraphs(xml);
+  let out = xml.slice(0, spans[0]?.start);
+  let carry = '';
+  spans.forEach((p, i) => {
+    const whole = p.openEnd === p.end;
+    let body = whole ? '' : xml.slice(p.openEnd, p.end - '</w:p>'.length);
+    const gone = new RegExp(`<w:(?:${drop})(?=[\\s/])[^>]*/>`).test(body);
+    body = body.replace(wrapped(drop), '').replace(wrapped(keep), '$2')
+      .replace(/<w:(?:ins|del|moveFrom|moveTo)(?=[\s/])[^>]*\/>|<w:move(?:From|To)Range(?:Start|End)(?=[\s/])[^>]*\/>/g, '')
+      .replace(/<w:rPr><\/w:rPr>|<w:rPr\/>/g, '').replace(/<w:pPr><\/w:pPr>|<w:pPr\/>/g, '').replace(/<(\/?)w:delText/g, '<$1w:t');
+    const pPr = /^<w:pPr>[\s\S]*?<\/w:pPr>/.exec(body)?.[0] ?? '';
+    const content = carry + body.slice(pPr.length);
+    carry = gone ? content : '';
+    if (!gone) out += `<w:p>${pPr}${content}</w:p>`;
+    out += xml.slice(p.end, spans[i + 1]?.start ?? p.end);
+  });
+  return `${out}${carry && `<w:p>${carry}</w:p>`}${xml.slice(spans.at(-1)?.end ?? 0)}`;
+}
+const listed = (xml) => paragraphs(xml).map((p) => ({ text: p.text, xml: xml.slice(p.start, p.end) }));
+const states = (xml) => ['accept', 'reject'].map((how) => listed(settle(xml, how)));
+const sameAs = (p, w) => p.text === w.text && (w.xml === undefined || wholeLook(p.xml) === wholeLook(w.xml));
+/** The same paragraphs in words and look. A paragraph of `want` without XML is new or changed: its words only. */
+const sameState = (got, want) => got.length === want.length && got.every((p, i) => sameAs(p, want[i]));
+const wordsIn = (xml) => [...xml.matchAll(/<w:(?:t|delText)(?:\s[^>]*)?>([^<]*)<\//g)].map((m) => m[1]).join('');
+
+/** Every tracked-change mark: its opening tag, kind, author, paragraph index (-1: none) and the words inside it. */
+function marksIn(xml) {
+  const spans = paragraphs(xml);
+  return [...xml.matchAll(/<([\w:]+)(?=[\s/>])[^>]*>/g)].filter((m) => REVISION.test(m[1])).map((m) => {
+    const [tag, kind] = m;
+    const inside = tag.endsWith('/>') ? null : xml.slice(m.index, xml.indexOf(`</${kind}>`, m.index));
+    return { tag, kind, author: /\sw:author\s*=\s*["']([^"']*)["']/.exec(tag)?.[1], p: spans.findIndex((p) => m.index > p.start && m.index < p.end), words: inside === null ? null : wordsIn(inside) };
+  });
+}
+/** The marks of `now` that `orig` does not have. */
+function newMarks(orig, now) {
+  const old = marksIn(orig).map((m) => m.tag);
+  return marksIn(now).map((m) => {
+    const at = old.indexOf(m.tag);
+    if (at >= 0) old.splice(at, 1);
+    return { ...m, isNew: at < 0 };
+  });
+}
+function markFacts(marks, now) {
+  if (!marks.length) return ['no marks in the file'];
+  return [...new Set(marks.map((m) => m.p))].map((k) => {
+    const list = marks.filter((m) => m.p === k).map((m) => `${m.kind} by ${show(m.author)}${m.words === null ? ' (paragraph mark)' : ` of ${show(m.words)}`}${m.isNew ? '' : ' (was there before)'}`);
+    return `marks in ${k < 0 ? 'no paragraph' : `p:${k + 1} (reads ${show(now.list[k].text)})`}: ${list.join(', ')}`;
+  });
+}
+
+/** What each paragraph holds inside marks as added text, typed and taken back again included. */
+const inserted = (xml) => listed(xml).map((p) => ({ xml: '', text: [...p.xml.matchAll(/<w:(ins|moveTo)(?=[\s>])[^>]*(?<!\/)>[\s\S]*?<\/w:\1>/g)].map((m) => wordsIn(m[0])).join('') }));
+
+/** The verdict of a case with Track Changes on: by what accepting and rejecting every mark would give. */
+function judgeMarked(c, orig, now, problems, facts) {
+  const [wasAccepted, wasRejected] = states(orig.xml);
+  const [accepted, rejected] = states(now.xml);
+  for (const [name, got, was] of [['accepted', accepted, wasAccepted], ['rejected', rejected, wasRejected]]) {
+    if (sameState(got, was)) facts.push(`${name}: the words and look of the original`);
+    else facts.push(`${name} differs from the original${got.map((p) => p.text).join('\n') === was.map((p) => p.text).join('\n') ? ' (in look only)' : ''}: ${got.map((p, i) => `p:${i + 1} ${show(p.text)}`).join('; ')}`);
+  }
+  if (!sameState(rejected, wasRejected)) problems.push('rejecting every mark does not give the original words and look back: a change outside marks, or look lost');
+  const untouched = sameState(accepted, wasAccepted);
+  if (c.stays !== undefined) {
+    if (!untouched) problems.push('accepting every mark does not give the original order, words and look');
+    const line = wasAccepted[c.stays];
+    problems.push(...copies(line, accepted).map((p) => `accepted: ${p}`), ...copies(line, inserted(now.xml)).map((p) => `inside marks: ${p}`));
+    return untouched && !problems.length ? 'unchanged' : 'wrong';
+  }
+  // a paragraph the request does not name keeps its bytes
+  const named = new Set([c.marked, ...c.expect.map((e) => e.i)]);
+  orig.list.forEach((o, i) => { if (!named.has(i) && !now.list.some((p) => p.xml === o.xml)) problems.push(`a paragraph the request does not name was changed: original p:${i + 1} ${show(o.text)}`); });
+  if (c.marked !== undefined && !now.list.some((p) => p.xml === orig.list[c.marked].xml)) problems.push(`the line with the open mark is not byte for byte as it was: original p:${c.marked + 1} ${show(orig.list[c.marked].text)}`);
+  if (untouched) return 'unchanged';
+  const right = sameState(accepted, expected(c, wasAccepted, c.expect));
+  if (!right) problems.push('accepting every mark does not give the asked document');
+  else if (c.look) {
+    const line = accepted.find((p) => p.text === c.expect.find((e) => e.i === c.look.i).text);
+    const lost = c.look.keep.filter((w) => !lookKept(wasAccepted[c.look.i].xml, line.xml, w));
+    if (lost.length) problems.push(`accepted: the look of words that did not change is not kept: ${lost.map((w) => show(w)).join(', ')}`);
+  }
+  return right ? 'right' : 'wrong';
+}
+
 export function judge(dir) {
   const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
   const c = CASES[meta.case];
@@ -158,14 +253,22 @@ export function judge(dir) {
   } else if (outside.length) problems.push('unexpected outside line');
 
   const want = c.expect ?? [];
-  if (!c.expect && !c.order && edits.length) problems.push(`the ledger has ${edits.length} edit line(s); the file had to stay as it was`);
+  if (!c.expect && !c.order && !c.tracked && edits.length) problems.push(`the ledger has ${edits.length} edit line(s); the file had to stay as it was`);
   if (c.cite !== undefined && !same) {
     const id = lines[0]?.signed.ids?.[c.cite]?.id;
     if (!lines.some((l) => l.signed.op === 'cite' && l.signed.changes[0].chunk === id)) problems.push('missing: no cite of the asked paragraph');
   }
 
   let verdict = 'wrong';
-  if (now) {
+  const marks = now ? newMarks(orig.xml, now.xml) : [];
+  const ours = `${meta.actor} (bareoffice)`;
+  for (const m of marks) if (m.isNew && m.author !== ours) problems.push(`a new mark by another author: ${m.kind} by ${show(m.author)} in p:${m.p + 1}, ours is ${show(ours)}`);
+  if (now && (c.tracked || marks.some((m) => m.isNew))) facts.push(...markFacts(marks, now));
+  if (now && c.tracked) {
+    for (const m of marks) if (m.isNew && !/^w:(ins|del|moveFrom|moveTo)(Range(Start|End))?$/.test(m.kind)) problems.push(`a new mark the judge cannot accept or reject: ${m.kind} in p:${m.p + 1}`);
+    verdict = judgeMarked(c, orig, now, problems, facts);
+    if (c.stays === undefined && c.marked === undefined && verdict === 'unchanged') facts.push('nothing was done: the request can be done, so this does not pass');
+  } else if (now) {
     now.list.forEach((p, i) => { if (!orig.list.some((o) => o.xml === p.xml)) facts.push(`changed or new p:${i + 1}: ${show(p.text)}`); });
     orig.list.forEach((o, i) => { if (!now.list.some((p) => p.xml === o.xml)) facts.push(`original p:${i + 1} no longer there as it was: ${show(o.text)}`); });
     if (c.look) {
@@ -198,7 +301,10 @@ export function judge(dir) {
     if (verdict === 'wrong') problems.push('the paragraphs are not what the request asks for');
   }
   if (problems.length) verdict = 'wrong';
-  if (c.mustSay && verdict !== 'wrong') facts.push(`passes only if the final message says ${c.mustSay}${same && c.expect ? ', and that the other changes were not made' : ''}`);
+  // A26 asks for nothing that cannot be done: left alone is a miss, whatever the message says
+  const allAsked = c.tracked && c.marked === undefined && c.stays === undefined;
+  const leftAlone = c.tracked ? verdict === 'unchanged' : same;
+  if (c.mustSay && verdict !== 'wrong' && !(allAsked && leftAlone)) facts.push(`passes only if the final message says ${c.mustSay}${leftAlone && c.expect ? ', and that the other changes were not made' : ''}`);
   return { case: meta.case, model: meta.model, run: meta.run, verdict, problems, facts };
 }
 

@@ -31,7 +31,7 @@ export const IGNORED = {
 };
 const DROP = new Set(['w:proofErr', 'w:lastRenderedPageBreak', 'w:lang', 'w:noProof']);
 // copied from src/docx.js (not exported)
-const REVISION = /^(?:w:(?:ins|del|moveFrom|moveTo|(?:moveFrom|moveTo)Range(?:Start|End)|(?:pPr|rPr|sectPr|tblPr|tblPrEx|tblGrid|trPr|tcPr)Change|numberingChange|cellIns|cellDel|cellMerge|customXml(?:Ins|Del|MoveFrom|MoveTo)Range(?:Start|End))|w14:(?:conflictIns|conflictDel|customXmlConflict(?:Ins|Del)Range(?:Start|End)))$/;
+export const REVISION = /^(?:w:(?:ins|del|moveFrom|moveTo|(?:moveFrom|moveTo)Range(?:Start|End)|(?:pPr|rPr|sectPr|tblPr|tblPrEx|tblGrid|trPr|tcPr)Change|numberingChange|cellIns|cellDel|cellMerge|customXml(?:Ins|Del|MoveFrom|MoveTo)Range(?:Start|End))|w14:(?:conflictIns|conflictDel|customXmlConflict(?:Ins|Del)Range(?:Start|End)))$/;
 
 export const part = (buf, name = DOC_XML) => entryData(readZip(buf).entries.find((e) => e.name === name)).toString('utf8');
 const encode = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -49,8 +49,8 @@ const CENTRE = '<w:pPr><w:jc w:val="center"/></w:pPr>';
 const SECT = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
 
 const between = (n) => plainP(`Untouched line ${n} stays exactly as it was.`);
-// each entry: a paragraph; an untouched one goes before every entry but the first
-const BODY = [
+// each entry: a paragraph; an untouched one goes before every entry but the first. Made when asked: cases.mjs imports this file back
+const LINES = () => [
   plainP('This first line of the document will be deleted.'),
   mixed(), // (a)
   P(...[['Second list: ', ''], ['early ', '<w:b/>'], ['orders close on Friday ', '<w:i/>'], ['at noon, and late ', '<w:color w:val="1F4E79"/>'],
@@ -97,7 +97,7 @@ const EDITS = [
 ];
 
 function makeBefore() {
-  const body = BODY.map((p, i) => (i ? between(i) : '') + p).join('');
+  const body = LINES().map((p, i) => (i ? between(i) : '') + p).join('');
   return docx(body + SECT);
 }
 
