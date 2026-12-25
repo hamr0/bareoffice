@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as docx from '../src/docx.js';
 import * as bo from '../src/index.js';
-import { A, FC, T, bodyXml, docXml, fixture, logLines, miniDocx, refused, sandbox } from './helpers.js';
+import fs from 'node:fs';
+import { A, FC, T, bodyXml, docXml, fixture, logLines, miniDocx, refused, sandbox, sha, snap } from './helpers.js';
 
 const { paragraphs, replaceText, deleteParagraph, insertAfter } = docx;
 
@@ -594,5 +595,224 @@ test('hundreds of tabs: new ones are paired and written, and a very long paragra
     assert.equal(paragraphs(out)[0].text, next);
     assert.ok(docx.soundTags(out));
     assert.ok((used.user + used.system) / 1000 < 10000, `${n} tabs took ${(used.user + used.system) / 1000} ms CPU`);
+  }
+});
+
+// ---------------------------------------------------------------- one tag reader (PRD step 8)
+/** A reader that is not ours: one character at a time, no regex. Comments, CDATA and instructions are skipped. */
+function readXml(xml) {
+  const root = { name: '', attrs: {}, kids: [] };
+  const open = [root];
+  let text = '';
+  let i = 0;
+  const space = (c) => c === ' ' || c === '\n' || c === '\r' || c === '\t';
+  const skip = () => { while (space(xml[i])) i += 1; };
+  const past = (end) => { const at = xml.indexOf(end, i); assert.ok(at >= 0, `no ${end}`); i = at + end.length; };
+  const word = () => { let w = ''; while (i < xml.length && !space(xml[i]) && xml[i] !== '/' && xml[i] !== '>' && xml[i] !== '=') w += xml[i++]; return w; };
+  const flush = () => {
+    const parts = text.split('&');
+    const names = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+    let out = parts[0];
+    for (const part of parts.slice(1)) { const n = part.indexOf(';'); out += names[part.slice(0, n)] + part.slice(n + 1); }
+    if (out) open.at(-1).kids.push(out);
+    text = '';
+  };
+  while (i < xml.length) {
+    if (xml[i] !== '<') { text += xml[i++]; continue; }
+    flush();
+    if (xml.startsWith('<!--', i)) past('-->');
+    else if (xml.startsWith('<![CDATA[', i)) past(']]>');
+    else if (xml.startsWith('<?', i)) past('?>');
+    else if (xml.startsWith('</', i)) { i += 2; const name = word(); skip(); assert.equal(xml[i++], '>'); assert.equal(open.pop().name, name); } else {
+      i += 1;
+      const el = { name: word(), attrs: {}, kids: [] };
+      open.at(-1).kids.push(el);
+      for (skip(); xml[i] !== '>' && xml[i] !== '/'; skip()) {
+        const key = word();
+        skip(); assert.equal(xml[i++], '='); skip();
+        const quote = xml[i++];
+        assert.ok(quote === '"' || quote === "'", `${el.name} ${key}: no quote`);
+        assert.ok(!(key in el.attrs), `${key} twice on ${el.name}`);
+        const from = i;
+        past(quote);
+        el.attrs[key] = xml.slice(from, i - 1);
+      }
+      if (xml[i] === '/') { i += 1; assert.equal(xml[i++], '>'); } else { i += 1; open.push(el); }
+    }
+  }
+  assert.equal(open.length, 1, 'unclosed tags');
+  return root;
+}
+/** Every element of `node`, itself first, in document order. */
+function* elements(node) {
+  yield node;
+  for (const k of node.kids) if (typeof k !== 'string') yield* elements(k);
+}
+/** The text of every paragraph, as the other reader sees it. */
+function otherTexts(xml) {
+  const own = (node) => node.kids.map((k) => {
+    if (typeof k === 'string') return node.name === 'w:t' ? k : '';
+    if (['w:p', 'w:pPr', 'w:del', 'w:moveFrom'].includes(k.name)) return '';
+    return { 'w:tab': '\t', 'w:br': '\n', 'w:cr': '\n', 'w:noBreakHyphen': '-' }[k.name] ?? own(k);
+  }).join('');
+  return [...elements(readXml(xml))].filter((e) => e.name === 'w:p').map(own);
+}
+
+const OUR = 'w:author="a (bareoffice)" w:date="2026-01-01T00:00:00Z"';
+const par = (inner) => `<w:p>${inner}</w:p>`;
+const BOXED = (a, b) => `<w:txbxContent>${par(T(a))}${b ? par(T(b)) : ''}</w:txbxContent>`;
+const WR = (t) => `<w:r><w:t>${t}</w:t></w:r>`;
+const IN_RUN = (x) => `<w:r>${x}</w:r>`;
+// every tag the reader looks for, at least once; each paragraph has words of its own
+const EVERY = [
+  par('<w:r><w:rPr><w:b/></w:rPr><w:t>one two three</w:t></w:r>'), // 0
+  par(`<w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs><w:jc w:val="center"/></w:pPr>${WR('Name:')}${IN_RUN('<w:tab/>')}`), // 1
+  par(`${IN_RUN('<w:br/>')}${WR('after break')}`), // 2
+  par(`${WR('cr')}${IN_RUN('<w:cr/>')}${IN_RUN('<w:noBreakHyphen/>')}`), // 3
+  par('<w:pPr><w:jc w:val="right"/></w:pPr>'), // 4
+  `<w:tbl><w:tr><w:tc>${par(WR('cell one'))}${par(WR('cell two'))}</w:tc></w:tr></w:tbl>`, // 5, 6
+  par(`${WR('host')}${IN_RUN(`<w:pict>${BOXED('box one', 'box two')}</w:pict>`)}`), // 7, 8, 9
+  par(IN_RUN(`<mc:AlternateContent><mc:Choice Requires="wps">${BOXED('twin')}</mc:Choice><mc:Fallback>${BOXED('twin')}</mc:Fallback></mc:AlternateContent>`)), // 10, 11, 12
+  par(`<w:ins w:id="1" ${OUR}>${WR('added')}</w:ins>${T(' kept')}`), // 13
+  par(`<w:del w:id="2" ${OUR}><w:r><w:delText>struck</w:delText><w:tab/></w:r></w:del>${WR('left')}`), // 14
+  par(`<w:pPr><w:jc w:val="left"/></w:pPr>${WR('the end')}`), // 15
+].join('') + '<w:sectPr><w:pgSz w:w="1"/></w:sectPr>';
+const TRACK = [{ name: 'word/settings.xml', data: Buffer.from('<w:settings xmlns:w="u"><w:trackRevisions/></w:settings>') }];
+const START = otherTexts(bodyXml(EVERY));
+
+const set = (i, text) => (t) => t.with(i, text);
+const rp = (i, text, no) => ({ op: 'replace', i, text, no, want: set(i, text) });
+const ib = (i) => ({ op: 'insertBefore', i, text: 'new', want: (t) => t.toSpliced(i, 0, 'new') });
+const ia = (i) => ({ op: 'insertAfter', i, text: 'new', want: (t) => t.toSpliced(i + 1, 0, 'new') });
+const rm = (i) => ({ op: 'delete', i, want: (t) => t.toSpliced(i, 1) });
+const mv = (side, i, anchor, want) => ({ op: `move${side}`, i, anchor, want });
+const REPLACES = [rp(0, 'one 2 three'), rp(1, 'Name:\tJo'), rp(2, 'Hi\nafter break'), rp(3, 'cr\nY-'), rp(3, 'cr\n-Z'), rp(4, 'filled'), rp(5, 'cell 1')];
+const OFF = [...REPLACES, rp(8, 'box 1'), rp(11, 'x', true), rp(13, 'x', true), rp(15, 'the last'),
+  ib(0), ia(0), ib(5), ia(9), ia(15), rm(0), rm(6), rm(8),
+  mv('After', 0, 2, (t) => [t[1], t[2], t[0], ...t.slice(3)]), mv('Before', 15, 1, (t) => [t[0], t[15], ...t.slice(1, 15)])];
+const ON = [...REPLACES, ib(0), ia(0), ia(15), ...[0, 1, 2, 3, 5].map((i) => ({ op: 'delete', i, want: set(i, '') }))];
+
+/**
+ * One edit through the public API, on a store of its own: {xml} or {refused}. A refusal changes nothing; what was written
+ * is checked with the other reader, against the ledger too.
+ */
+function editOne(body, e, tracked) {
+  const { dir, file } = sandbox(miniDocx(body, {}, tracked ? TRACK : []));
+  try {
+    const before = otherTexts(docXml(file));
+    const doc = bo.open(file, A);
+    assert.deepEqual(doc.ids.map((x) => x.h), before.map((t) => sha(t)), 'open: the log has other words than the file');
+    const had = snap(file);
+    const op = { op: e.op, chunk: doc.ids[e.i].id, ...(e.text === undefined ? {} : { text: e.text }), ...(e.anchor === undefined ? {} : { anchor: doc.ids[e.anchor].id }) };
+    try { bo.edit(doc, op, A); } catch (err) {
+      assert.deepEqual(snap(file), had, 'a refusal changed something');
+      return { refused: err.message };
+    }
+    const xml = docXml(file);
+    const after = otherTexts(xml);
+    for (const c of logLines(file).at(-1).changes) {
+      const i = Number(c.addr.slice(2)) - 1;
+      if (c.before) assert.equal(c.before, `sha256:${sha(before[i])}`, 'the log names words that were not there');
+      if (c.after) assert.equal(c.after, `sha256:${sha(after[i])}`, 'the log names words that are not there');
+    }
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+    return { xml: xml.replace(/ w:date="[^"]*"/g, ' w:date=""'), texts: after }; // the time of a mark is not compared
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** What the plain document gives, worked out once: and that it is what was asked. */
+let plain;
+const plainly = () => (plain ??= [[OFF, false], [ON, true]].map(([list, tracked]) => list.map((e) => {
+  const got = editOne(EVERY, e, tracked);
+  const what = `plain ${e.op} ${e.i} tracked=${tracked}: ${got.refused}`;
+  assert.equal(!!got.refused, !!e.no, what);
+  if (!e.no) assert.deepEqual(got.texts, e.want(START), what);
+  return got;
+})));
+
+const shape = (body) => paragraphs(bodyXml(body)).map((p) => [p.text, p.leaf, p.mustStay, p.twin]);
+/** `odd` is EVERY written another way; `strip` takes that way out again. Read the same, every edit gives the same. */
+function sameAs(odd, strip, label, edits = true) {
+  assert.deepEqual(otherTexts(bodyXml(odd)), START, `${label}: the test's own document`);
+  assert.deepEqual(shape(odd), shape(EVERY), `${label}: read`);
+  if (!edits) return;
+  const want = plainly();
+  [[OFF, false], [ON, true]].forEach(([list, tracked], k) => list.forEach((e, n) => {
+    const what = `${label}: ${e.op} ${e.i} ${e.text ?? ''} tracked=${tracked}`;
+    let got;
+    try { got = editOne(odd, e, tracked); } catch (err) { err.message = `${what}: ${err.message}`; throw err; }
+    if (want[k][n].refused) assert.equal(got.refused, want[k][n].refused, what);
+    else {
+      assert.equal(got.refused, undefined, what);
+      assert.equal(strip(got.xml), want[k][n].xml, what);
+    }
+  }));
+}
+
+test('the plain document of the step 8 tests: every edit does what was asked', () => { plainly(); });
+
+// Valid XML: a `>` may stand in a quoted value (a `<` may not).
+const VALUES = [...['a>b', 'a/>', 'a/>b', '>', '/>'].flatMap((v) => [`"${v}"`, `'${v}'`]), `"it's > that"`, `'say "x/>" >'`];
+// every value is read; these are edited too (an edit each, for every op, is some seconds a value)
+const EDITED = ['"a>b"', "'/>'", '"a/>b"', `"it's > that"`];
+const TAGS = ['w:p', 'w:pPr', 'w:t', 'w:r', 'w:tab', 'w:br', 'w:cr', 'w:noBreakHyphen', 'w:tc', 'w:tbl', 'w:txbxContent', 'mc:AlternateContent', 'mc:Choice', 'w:ins', 'w:del'];
+for (const tag of TAGS) {
+  test(`a > inside a quoted value on <${tag}>: read and edited as without the attribute`, () => {
+    for (const v of VALUES) {
+      const attr = ` w:x=${v}`;
+      const odd = EVERY.replace(new RegExp(`<${tag}(?=[ />])`, 'g'), (m) => m + attr);
+      assert.notEqual(odd, EVERY);
+      sameAs(odd, (xml) => xml.replaceAll(attr, ''), `<${tag}${attr}>`, EDITED.includes(v));
+    }
+  });
+}
+
+const GHOST = '<!-- </w:p></w:tc><w:p><w:r><w:t>ghost</w:t></w:r> -->';
+const SPELLINGS = {
+  'a space before the > of every closing tag': [EVERY.replace(/<\/([\w:]+)>/g, '</$1 >'), (x) => x.replace(/<\/([\w:]+) >/g, '</$1>')],
+  '<w:pPr > with a space, tab stops in it': [EVERY.replaceAll('<w:pPr>', '<w:pPr >'), (x) => x.replaceAll('<w:pPr >', '<w:pPr>')],
+  'comments holding paragraphs and words, between and inside paragraphs': [EVERY.replace(/<w:p>|<w:r>|<\/w:p>/g, (m) => GHOST + m), (x) => x.replaceAll(GHOST, '')],
+};
+for (const [name, [odd, strip]] of Object.entries(SPELLINGS)) {
+  test(`${name}: read and edited as without it`, () => sameAs(odd, strip, name));
+}
+
+// ---------------------------------------------------------------- an inserted paragraph carries its neighbour's namespaces
+/** Every prefix used in `xml` is declared where it is used. */
+function assertDeclared(xml) {
+  const walk = (el, known) => {
+    const here = new Set([...known, ...Object.keys(el.attrs).filter((k) => k.startsWith('xmlns:')).map((k) => k.slice(6))]);
+    const used = [el.name, ...Object.keys(el.attrs).filter((k) => !k.startsWith('xmlns'))].filter((n) => n.includes(':')).map((n) => n.split(':')[0]);
+    const skipped = Object.entries(el.attrs).filter(([k]) => k === 'mc:Ignorable').flatMap(([, v]) => v.split(' '));
+    for (const prefix of [...used, ...skipped]) assert.ok(here.has(prefix), `<${el.name}>: prefix ${prefix} is not declared`);
+    for (const k of el.kids) if (typeof k !== 'string') walk(k, here);
+  };
+  for (const k of readXml(xml).kids) if (typeof k !== 'string') walk(k, ['xml']);
+}
+const CARRIED = { 'xmlns:w14': 'u14', 'xmlns:mc': 'umc', 'mc:Ignorable': 'w14' };
+const PREFIXED = {
+  'double quotes': '<w:p xmlns:w14="u14" w14:paraId="1" xmlns:mc="umc" w:rsidR="2" mc:Ignorable="w14">',
+  'single quotes and line breaks': "<w:p\n xmlns:mc='umc'\n mc:Ignorable='w14' w14:paraId='1'\n xmlns:w14='u14' w:rsidR='2'>",
+};
+for (const [name, head] of Object.entries(PREFIXED)) {
+  test(`insert next to a paragraph that declares its own prefix (${name}): the new one declares it too`, () => {
+    const ref = `${head}<w:pPr><w14:x w14:val="1"/></w:pPr>${WR('ref')}</w:p>`;
+    for (const [op, rest, tracked] of [['insertBefore', par(WR('tail')), false], ['insertAfter', par(WR('tail')), false],
+      ['insertBefore', par(WR('tail')), true], ['insertAfter', par(WR('tail')), true], ['insertAfter', '<w:sectPr/>', true]]) {
+      const got = editOne(ref + rest, { op, i: 0, text: 'new' }, tracked);
+      const what = `${op} tracked=${tracked} before ${rest}`;
+      assert.equal(got.refused, undefined, what);
+      const paras = [...elements(readXml(got.xml))].filter((e) => e.name === 'w:p');
+      const added = paras[op === 'insertBefore' ? 0 : 1];
+      assert.deepEqual(added.attrs, CARRIED, what); // no w14:paraId, no w:rsidR; twice would not have parsed
+      assertDeclared(got.xml);
+    }
+  });
+}
+
+test('insert next to a paragraph with no declarations and no mc: attributes gives a bare <w:p>', () => {
+  for (const tracked of [false, true]) {
+    const got = editOne(`<w:p w:rsidR="2" w:rsidRDefault="3">${WR('ref')}</w:p>${par(WR('tail'))}`, { op: 'insertAfter', i: 0, text: 'new' }, tracked);
+    assert.match(got.xml, /ref<\/w:t><\/w:r><\/w:p><w:p>(<w:pPr>|<w:r>|<w:ins )/);
   }
 });

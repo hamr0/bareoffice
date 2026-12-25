@@ -147,6 +147,13 @@ const HOSTILE = {
   'AlternateContents nested inside one paragraph': '<w:p>' + rep('<mc:AlternateContent><mc:Choice>', N) + '<w:t>a</w:t>' + rep('</mc:Choice></mc:AlternateContent>', N) + '</w:p>',
   'many unclosed <w:noBreakHyphen with one >': '<w:p>' + rep('<w:noBreakHyphen ', N) + '/></w:p>',
   'unclosed mc tags with no closing >': '<w:p>' + rep('<mc:AlternateContent ', N) + rep('<mc:Choice ', N) + '</w:p>',
+  'many unclosed <w:tab before one >': '<w:p>' + rep('<w:tab ', N) + '></w:p>',
+  'many unclosed <w:br before one >': '<w:p>' + rep('<w:br ', N) + '></w:p>',
+  'many unclosed <w:cr before one >': '<w:p>' + rep('<w:cr ', N) + '></w:p>',
+  'comments with no end in a paragraph': '<w:p>' + rep('<!--', N) + '</w:p>',
+  'CDATA with no end in a paragraph': '<w:p>' + rep('<![CDATA[', N) + '</w:p>',
+  'instructions with no end in a paragraph': '<w:p>' + rep('<?', N) + '</w:p>',
+  'attribute values with no end in a paragraph': '<w:p>' + rep('<a x="', N) + '</w:p>',
 };
 for (const [name, inner] of Object.entries(HOSTILE)) {
   test(`refuse: hostile xml, ${name}, is read in linear time`, () => {
@@ -339,11 +346,14 @@ test('refuse: delete of the only paragraph in a text box, file and ledger unchan
 });
 
 // ---------------------------------------------------------------- 8. the tag safety net (D31)
-test('refuse: an edit whose result is not well nested, though its paragraphs still match, changes nothing', () => {
-  // the reader counts the tags inside these comments, so deleting the first paragraph cuts through them
-  const { file } = sandbox(miniDocx('<w:p><!-- </w:p> --><w:r><w:t>a</w:t></w:r><!-- <w:p> --></w:p>'));
+test('tags inside comments are not tags: the paragraph is read right, and deleting it removes exactly it', () => {
+  const next = '<w:p><w:r><w:t>b</w:t></w:r></w:p>';
+  const { file } = sandbox(miniDocx(`<w:p><!-- </w:p> --><w:r><w:t>a</w:t></w:r><!-- <w:p> --></w:p>${next}`));
   const doc = bo.open(file, A);
-  refused(file, () => bo.edit(doc, { op: 'delete', chunk: doc.ids[0].id }, A), /edit would break the XML tags of word\/document\.xml/);
+  assert.deepEqual(doc.ids.map((x) => x.h), [sha('a'), sha('b')]);
+  bo.edit(doc, { op: 'delete', chunk: doc.ids[0].id }, A);
+  assert.equal(docXml(file), bodyXml(next));
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
 const FOUR_OPS = [{ op: 'replace', text: 'x' }, { op: 'insertAfter', text: 'x' }, { op: 'insertBefore', text: 'x' }, { op: 'delete' }];
@@ -367,6 +377,23 @@ for (const [name, body] of Object.entries(ALREADY_BROKEN)) {
     assert.equal(bo.find(doc, 'b').length, 1);
     bo.cite(doc, id, 'b', A);
     assert.equal(bo.history(file).length, 2);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  });
+}
+
+// broken in a way the tag reader cannot follow: still read and cited as before (D31), never edited
+const UNREADABLE = {
+  'a tag inside an unfinished tag': [`<w:p><mc:Choice <w:br/>${T('a')}</w:p>`, ['\na']],
+  'a comment with no end after the text': [`<w:p>${T('a')}<!-- never</w:p><w:p>${T('b')}</w:p>`, ['a', 'b']],
+  'a tag with no end': [`<w:p>${T('a')}<w:x </w:p><w:p>${T('b')}</w:p>`, ['a', 'b']],
+  'an attribute value with no end': [`<w:p>${T('a')}</w:p><w:p x="1>${T('b')}</w:p>`, ['a', 'b']],
+};
+for (const [name, [body, read]] of Object.entries(UNREADABLE)) {
+  test(`refuse: ${name} is read as before, and every edit refused`, () => {
+    const { file } = sandbox(miniDocx(body));
+    const doc = bo.open(file, A);
+    assert.deepEqual(paragraphs(docXml(file)).map((p) => p.text), read);
+    for (const op of FOUR_OPS) refused(file, () => bo.edit(doc, { ...op, chunk: doc.ids[0].id }, A), /broken (tags|markup)/);
     assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
   });
 }

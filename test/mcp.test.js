@@ -39,16 +39,23 @@ function hook(code) {
   return pathToFileURL(f).href;
 }
 
-/** A preload giving the server's calls these limits (D40), in order; the last one stays. */
-const limits = (...ms) => hook(`const ms = ${JSON.stringify(ms)};
-Object.defineProperty(globalThis, 'bareofficeTestLimitMs', { get: () => (ms.length > 1 ? ms.shift() : ms[0]) });`);
+/** Code for a preload giving the server's calls these limits (D40), in order; the last one stays. */
+const LIMITS = (...ms) => `const ms = ${JSON.stringify(ms)};
+Object.defineProperty(globalThis, 'bareofficeTestLimitMs', { get: () => (ms.length > 1 ? ms.shift() : ms[0]) });`;
+const limits = (...ms) => hook(LIMITS(...ms));
 /** Code for a preload: hold the thread. */
 const HOLD = 'const hold = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);';
-/** A document that takes far longer to read than any limit here: unclosed tags make the reading quadratic (D28). 50 s on a fast machine. */
-const slowDocx = () => miniDocx(`<w:p>${'<w:tab '.repeat(40_000)}></w:p>`);
-/** Code for a preload: say when the server begins to read a slow document. */
-const READING = `const read = fs.readFileSync;
-fs.readFileSync = (f, ...a) => { if (/(slow|doc)[.]docx$/.test(String(f))) fs.writeSync(2, 'reading\\n'); return read(f, ...a); };`;
+/**
+ * Code for a preload: reading a file named slow.docx holds its thread for 60 s, far longer than any limit here, and says so
+ * first. It waits in short steps, so that a stopped worker can be ended.
+ */
+const SLOW = `${HOLD}
+const read = fs.readFileSync;
+let held = false; // once a thread: one call reads the file more than once
+fs.readFileSync = (f, ...a) => {
+  if (!held && String(f).endsWith('slow.docx')) { held = true; fs.writeSync(2, 'reading\\n'); for (const end = Date.now() + 60_000; Date.now() < end;) hold(50); }
+  return read(f, ...a);
+};`;
 /** A second file beside the one of `b`, in the same folder and store. */
 const beside = (b, name, buf) => { const f = path.join(path.dirname(b.file), name); fs.writeFileSync(f, buf); return f; };
 /** No lock, key lock or temp file in the store or beside the document. */
@@ -518,8 +525,8 @@ fs.renameSync = (a, z) => { if (z === process.env.TARGET) process.kill(process.p
   const STOP = /^stopped after [\d.]+ seconds: nothing was written\. Try fewer edits in a call; if it is still stopped, this file is too slow to handle here$/;
 
   test('a slow file is refused after 10 seconds, ping answers meanwhile, and nothing was made for it', async () => {
-    const b = box(slowDocx());
-    const s = await server(b, { preload: hook(READING) }).start();
+    const b = box(docx(...LINES), 'slow.docx');
+    const s = await server(b, { preload: hook(SLOW) }).start();
     const order = [];
     const note = (name, p) => p.then((r) => { order.push(name); return r; });
     const t = Date.now();
@@ -537,9 +544,9 @@ fs.renameSync = (a, z) => { if (z === process.env.TARGET) process.kill(process.p
 
   test('calls behind a slow one keep their order, each with its whole limit, and files open before are still open', async () => {
     const b = box();
-    const slow = beside(b, 'slow.docx', slowDocx());
+    const slow = beside(b, 'slow.docx', docx(...LINES));
     // the queued calls have less than the slow one takes: a limit counted from queueing would stop them
-    const s = await server(b, { preload: limits(60_000, 3000, 2500) }).start();
+    const s = await server(b, { preload: hook(`${SLOW}\n${LIMITS(60_000, 3000, 2500)}`) }).start();
     const ids = await s.open(b.file);
     const order = [];
     const note = (name, p) => p.then((r) => { order.push(name); return r; });
@@ -561,13 +568,13 @@ fs.renameSync = (a, z) => { if (z === process.env.TARGET) process.kill(process.p
 
   test('a list written only in part leaves the handle as far as it got, and it is still so after a stop', async () => {
     const b = box();
-    const slow = beside(b, 'slow.docx', slowDocx());
+    const slow = beside(b, 'slow.docx', docx(...LINES));
     // the third line of the log cannot be appended: the second edit of the list, before anything of it is written
-    const preload = hook(`const append = fs.appendFileSync;
+    const preload = hook(`${SLOW}
+const append = fs.appendFileSync;
 let n = 0;
 fs.appendFileSync = (f, ...a) => { if (String(f).endsWith('.jsonl') && (n += 1) === 3) throw new Error('disk full'); return append(f, ...a); };
-const ms = [60000, 60000, 500, 60000];
-Object.defineProperty(globalThis, 'bareofficeTestLimitMs', { get: () => (ms.length > 1 ? ms.shift() : ms[0]) });`);
+${LIMITS(60000, 60000, 500, 60000)}`);
     const s = await server(b, { preload }).start();
     const ids = await s.open(b.file);
     await s.no('edit', { file: b.file, edits: [replace(ids[0], 'first.'), replace(ids[1], 'second.')] }, /^1 of 2 edits were written, the rest were not: disk full$/);
@@ -734,8 +741,8 @@ if (!isMainThread) {
 
   test('the input ends during a slow call: it and the calls behind it are answered, then the server ends', async () => {
     const b = box();
-    const slow = beside(b, 'slow.docx', slowDocx());
-    const s = await server(b, { preload: limits(2000, 60_000) }).start();
+    const slow = beside(b, 'slow.docx', docx(...LINES));
+    const s = await server(b, { preload: hook(`${SLOW}\n${LIMITS(2000, 60_000)}`) }).start();
     const first = s.no('open', { file: slow }, STOP);
     const second = s.ok('open', { file: b.file });
     const code = s.stop();
@@ -746,9 +753,9 @@ if (!isMainThread) {
 
   test('SIGTERM during a slow call: it is answered at the limit, a queued one is not run, then the server ends', posix, async () => {
     const b = box();
-    const slow = beside(b, 'slow.docx', slowDocx());
+    const slow = beside(b, 'slow.docx', docx(...LINES));
     // long enough for the signal to arrive before the limit does, on a busy machine too
-    const s = await server(b, { preload: hook(`${READING}\nglobalThis.bareofficeTestLimitMs = 8000;`) }).start();
+    const s = await server(b, { preload: hook(`${SLOW}\nglobalThis.bareofficeTestLimitMs = 8000;`) }).start();
     const first = s.no('open', { file: slow }, STOP);
     const second = s.no('open', { file: b.file }, /^not run: the server is stopping\. Nothing was written$/);
     await said(s, 'reading');
