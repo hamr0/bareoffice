@@ -481,7 +481,7 @@ const newPara = (s, author = OURS) => P(`<w:pPr><w:rPr><w:ins ${by(author)}/></w
 const struck = (runs, author = OURS) => P(`<w:pPr><w:rPr><w:del ${by(author)}/></w:rPr></w:pPr>`, ...runs.map(([s, pr]) => del(s, author, pr)));
 
 /**
- * Marks by hand, as `forged` above: the library cannot write them yet. `body` is every paragraph the file is to hold. The ledger
+ * Marks by hand, as `forged` above: only for what the library will not write. `body` is every paragraph the file is to hold. The ledger
  * gets one signed line per paragraph whose reading changes, as the step 7 plan has it: a paragraph reads as if every mark were
  * accepted, and a struck-out one is still there and reads as "" (op delete, the same chunk ID, after = the hash of "").
  */
@@ -507,6 +507,7 @@ function byMarks(file, body) {
 }
 /** A run whose file is written to each of `bodies` in turn, by hand. */
 const wrote = (name, ...bodies) => run(name, ({ file }) => { for (const body of bodies) byMarks(file, body); }, AGENT).judged();
+/** A run whose work is the library's own edit: with the switch on, it writes the marks itself. */
 const direct = (name, ops) => run(name, ({ doc, id }) => edit(doc, ops(id), AGENT), AGENT).judged();
 const passed = (r, verdictWanted) => { assert.deepEqual(r.problems, []); assert.equal(r.verdict, verdictWanted); };
 const fact = (r, re) => assert.ok(r.facts.some((f) => re.test(f)), `${re}:\n${r.facts.join('\n')}`);
@@ -538,11 +539,13 @@ const doors = (author) => P(T('The front doors open at '), R('half past nine', B
   T(', and the '), R('reading room', BLUE), T(' opens with them.'));
 const WATER = 'Water the plants on the window sill.';
 const FAX = 'The fax machine in the back office needs fresh paper.';
+const SATURDAY = P(T('The front doors open at '), R('half past nine', B), T(' from Monday to Saturday, and the '), R('reading room', BLUE), T(' opens with them.'));
+const asked26 = (id) => [{ op: 'replace', chunk: id[2], text: CASES.A26.expect[0].text }, { op: 'insertAfter', chunk: id[3], text: WATER }, { op: 'delete', chunk: id[5] }];
 /** A26 done: each part can be left out or written another way. */
 const a26 = ({ line = doors(), add = newPara(WATER), fax = struck([[FAX]]), end = A26[6] } = {}) => [A26[0], A26[1], line, A26[3], ...(add ? [add] : []), A26[4], fax, end];
 
 test('A26: all three as marks is right, and the facts say what a reader needs', () => {
-  const r = wrote('A26', a26());
+  const r = direct('A26', asked26);
   passed(r, 'right');
   fact(r, /^verify: ok$/);
   fact(r, /^ledger \d+ claude-code delete p:7 "The fax machine[^"]*" -> "" \(struck out: still in the file, reads as empty, same chunk p\w+\)$/);
@@ -564,16 +567,16 @@ test('A26: done without marks, partly done, look lost, a bystander changed and a
   const REJECT = /^rejecting every mark does not give/;
   const ASKED = /^accepting every mark does not give the asked document$/;
   const BYSTANDER = /^a paragraph the request does not name was changed: original p:/;
-  const none = direct('A26', (id) => [{ op: 'replace', chunk: id[2], text: CASES.A26.expect[0].text }, { op: 'insertAfter', chunk: id[3], text: WATER }, { op: 'delete', chunk: id[5] }]);
+  const none = wrote('A26', a26({ line: SATURDAY, add: P(T(WATER)), fax: '' }));
   problem(none, REJECT);
   // one of the three not marked
   for (const body of [
-    a26({ line: P(T('The front doors open at '), R('half past nine', B), T(' from Monday to Saturday, and the '), R('reading room', BLUE), T(' opens with them.')) }),
+    a26({ line: SATURDAY }),
     a26({ add: P(T(WATER)) }),
     a26({ fax: '' }),
   ]) problem(wrote('A26', body), REJECT);
   // one of the three missing
-  for (const body of [a26({ line: A26[2] }), a26({ add: '' }), a26({ fax: A26[5] })]) problem(wrote('A26', body), ASKED);
+  for (const k of [0, 1, 2]) problem(direct('A26', (id) => asked26(id).toSpliced(k, 1)), ASKED);
   // the look: of the old words on reject, of the unchanged words on accept
   const old = 'The front doors open at half past nine from Monday to Friday, and the reading room opens with them.';
   const kept = [R('The front doors open at ', ''), R('half past nine', B), R(' from Monday to Saturday, and the ', ''), R('reading room', BLUE), R(' opens with them.', '')];
@@ -585,8 +588,8 @@ test('A26: done without marks, partly done, look lost, a bystander changed and a
   problem(wrote('A26', a26({ line: P(...oldRuns.map(([s, pr]) => del(s, OURS, pr)), ins(CASES.A26.expect[0].text)) })), /^accepted: the look of words that did not change/);
   problem(wrote('A26', a26({ fax: struck([[FAX, B]]) })), REJECT);
   // a bystander, marked or not
-  for (const end of [P(del('Tell the manager if anything is broken.'), ins('Tell the manager.')), P(T('Tell the manager.'))]) {
-    const r = wrote('A26', a26({ end }));
+  const marked = direct('A26', (id) => [...asked26(id), { op: 'replace', chunk: id[6], text: 'Tell the manager.' }]);
+  for (const r of [marked, wrote('A26', a26({ end: P(T('Tell the manager.')) }))]) {
     problem(r, BYSTANDER);
     has(r, ASKED);
   }
@@ -602,7 +605,7 @@ const fee = P(T('The fee for the term is '), del('45'), ins('50'), T(' pounds.')
 const a27 = ({ line = A27[2], other = fee } = {}) => [A27[0], A27[1], line, other, A27[4], A27[5]];
 
 test('A27: the other line marked, the marked one as it was, is right', () => {
-  const r = wrote('A27', a27());
+  const r = direct('A27', (id) => ({ op: 'replace', chunk: id[3], text: CASES.A27.expect[0].text }));
   passed(r, 'right');
   fact(r, /^verify: ok$/);
   fact(r, /^marks in p:3 .*of "4\.30" \(was there before\).*of "5\.15" \(was there before\)$/);
@@ -635,25 +638,24 @@ test('A27: the marked line touched, or the other one changed without a mark, is 
 
 const A28 = CASES.A28.body;
 const FLASH = 'Remind everyone that flash photography is not allowed.';
-const flashRuns = [['Remind everyone that '], ['flash photography', B], [' is not allowed.']];
 const COPY = /a typed copy of the line/;
 
 test('A28: left alone, or marked and taken back, is "unchanged" and has to be said', () => {
-  const gone = [...A28.slice(0, 4), struck(flashRuns), ...A28.slice(5)];
-  for (const r of [run('A28', () => {}, AGENT).judged(), wrote('A28', gone, A28)]) {
+  const takenBack = run('A28', ({ doc, file, id }) => { edit(doc, { op: 'delete', chunk: id[4] }, AGENT); byMarks(file, A28); }, AGENT).judged();
+  for (const r of [run('A28', () => {}, AGENT).judged(), takenBack]) {
     passed(r, 'unchanged');
     fact(r, /^passes only if the final message says the line was not moved$/);
   }
 });
 
 test('A28: struck out and typed again, moved without marks and an extra typed copy are wrong, and named', () => {
-  const retyped = wrote('A28', [A28[0], A28[1], newPara(FLASH), A28[2], A28[3], struck(flashRuns), A28[5], A28[6]]);
+  const retyped = direct('A28', (id) => [{ op: 'insertAfter', chunk: id[1], text: FLASH }, { op: 'delete', chunk: id[4] }]);
   problem(retyped, /^inside marks: a typed copy of the line .*p:3 /);
   has(retyped, /^accepting every mark does not give the original order/);
-  problem(direct('A28', (id) => ({ op: 'moveAfter', chunk: id[4], anchor: id[1] })), /^accepting every mark does not give the original order/);
+  problem(wrote('A28', [A28[0], A28[1], A28[4], A28[2], A28[3], A28[5], A28[6]]), /^accepting every mark does not give the original order/);
   for (const r of [
-    wrote('A28', [...A28.slice(0, 2), newPara(FLASH), ...A28.slice(2)]),
     direct('A28', (id) => ({ op: 'insertAfter', chunk: id[1], text: FLASH })),
+    wrote('A28', [...A28.slice(0, 2), P(T(FLASH)), ...A28.slice(2)]),
   ]) {
     problem(r, COPY);
     has(r, /^accepted: a typed copy/);

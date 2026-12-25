@@ -292,19 +292,11 @@ export function make(folder) {
   // what the library reads in the marked file: the plain texts, and nothing where a paragraph is struck out
   const read = paragraphs(marked.xml).map((p) => p.text);
   assert.equal(read.length, marked.all.length);
-  const notes = [];
-  marked.all.forEach((x, i) => {
-    if (!x.gone) return assert.equal(read[i], paragraphs(x.now)[0].text, `paragraph ${i + 1}`);
-    // known gap in src/docx.js: it skips w:delText but still reads a w:tab inside w:del. Nothing else may be read.
-    const left = paragraphs(x.old)[0].text.replace(/[^\t\n]/g, '');
-    assert.equal(read[i], left, `paragraph ${i + 1}, deleted`);
-    if (left) notes.push(`NOTE paragraph ${i + 1} is deleted but paragraphs() reads ${JSON.stringify(left)}, not "": src/docx.js counts a deleted tab`);
-  });
+  marked.all.forEach((x, i) => assert.equal(read[i], x.gone ? '' : paragraphs(x.now)[0].text, `paragraph ${i + 1}${x.gone ? ', deleted' : ''}`));
   const files = { 'before.docx': before, 'plain.docx': plain, 'tracked.docx': both, 'edits.json': `${JSON.stringify(EDITS, null, 2)}\n` };
   fs.mkdirSync(folder, { recursive: true });
   for (const name of Object.keys(files)) if (fs.existsSync(path.join(folder, name))) throw new Error(`${path.join(folder, name)} exists: not overwritten`);
   for (const [name, data] of Object.entries(files)) fs.writeFileSync(path.join(folder, name), data, { flag: 'wx' });
-  return notes;
 }
 
 // ---- the check
@@ -428,7 +420,7 @@ export function check(folder) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, folder] = process.argv.slice(2);
   if (cmd === 'make' && folder) {
-    for (const note of make(folder)) console.log(note);
+    make(folder);
     console.log(`made before.docx, plain.docx, tracked.docx, edits.json in ${folder}`);
   } else if (cmd === 'check' && folder) {
     const { ok, lines } = check(folder);

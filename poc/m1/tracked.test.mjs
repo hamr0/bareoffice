@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readZip, entryData, replaceEntry } from '../../src/zip.js';
-import { DOC_XML } from '../../src/docx.js';
+import { DOC_XML, paragraphs } from '../../src/docx.js';
 import { tmp, makeZip } from '../../test/helpers.js';
 import { make, check, part, switchedOn } from './tracked.mjs';
 
@@ -36,7 +36,7 @@ function settle(xml, how) {
 }
 
 const folder = path.join(tmp(), 'set');
-const notes = make(folder);
+make(folder);
 const read = (name) => fs.readFileSync(path.join(folder, name));
 const marked = part(read('tracked.docx'));
 const right = { accepted: settle(marked, 'accept'), rejected: settle(marked, 'reject') };
@@ -94,8 +94,9 @@ test('the marks: unique ids, the switch in its place, a settings part added when
   assert.match(part(added, '[Content_Types].xml'), /PartName="\/word\/settings\.xml"/);
 });
 
-test('make overwrites nothing, and reports the deleted tab the reader still counts', () => {
+test('make overwrites nothing, and a struck-out paragraph with a tab reads as nothing', () => {
   assert.throws(() => make(folder), /not overwritten/);
-  assert.equal(notes.length, 1);
-  assert.match(notes[0], /reads "\\t"/);
+  const struck = paragraphs(marked).filter((p) => /<w:del [^>]*\/>/.test(marked.slice(p.start, p.end)));
+  assert.ok(struck.some((p) => marked.slice(p.start, p.end).includes('<w:tab/>')), 'no struck-out paragraph has a tab');
+  assert.deepEqual(struck.map((p) => p.text), struck.map(() => ''));
 });
