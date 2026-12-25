@@ -9,7 +9,7 @@ import { checkActor, guardPath } from '../guard.js';
 import { VERSION } from '../store.js';
 import { createProtocol, serve } from './protocol.js';
 import { validate } from './schema.js';
-import { createTools, FREE, STOPPED, UNTRUSTED } from './tools.js';
+import { createTools, FREE, WRITING, STOPPED, UNTRUSTED } from './tools.js';
 
 // The tests shorten the limit with a global, which only code loaded into this process can set: no argument, no variable.
 const limit = () => /** @type {any} */ (globalThis).bareofficeTestLimitMs ?? 10_000;
@@ -51,7 +51,8 @@ worker = start();
 
 /**
  * One call in the worker. The limit runs from the moment the worker takes it up; a call that has begun to write by then is
- * waited for. Rejects for a bug in the call and for a worker that died.
+ * waited for, and one in an unzip is stopped as soon as the worker is out of it. Rejects for a bug in the call and for a
+ * worker that died.
  * @param {string} name @param {Record<string, unknown>} args
  * @returns {Promise<object>}
  */
@@ -61,17 +62,24 @@ function run(name, args) {
   const flag = new Int32Array(new SharedArrayBuffer(4));
   return new Promise((resolve, reject) => {
     /** @type {NodeJS.Timeout | undefined} */ let timer;
+    let ms = 0;
     const end = () => { clearTimeout(timer); w.off('message', onMessage); w.off('exit', onExit); };
     const onExit = () => { end(); reject(new Error('the worker died during a call')); };
-    const onTime = (/** @type {number} */ ms) => {
-      if (Atomics.compareExchange(flag, 0, FREE, STOPPED) !== FREE) return; // it is writing: its real answer will come
+    const stopCall = () => {
       end();
       worker = start();
       w.terminate();
       resolve(answer(`stopped after ${ms / 1000} seconds: nothing was written. Try fewer edits in a call; if it is still stopped, this file is too slow to handle here`, true));
     };
+    const onTime = () => {
+      let was;
+      do was = Atomics.load(flag, 0);
+      while (was !== WRITING && Atomics.compareExchange(flag, 0, was, STOPPED) !== was); // writing: its real answer will come
+      if (was === FREE) stopCall(); // in an unzip it is not to be ended: it says when it is out
+    };
     const onMessage = (/** @type {any} */ m) => {
-      if (m.started) { const ms = limit(); timer = setTimeout(onTime, ms, ms); return; }
+      if (m.started) { ms = limit(); timer = setTimeout(onTime, ms); return; }
+      if (Atomics.load(flag, 0) === STOPPED) return stopCall(); // { stopped: true }; nothing of a stopped call is its answer
       end();
       for (const [file, doc] of m.docs) docs.set(file, doc);
       if (m.bug) reject(m.bug); else resolve(m.answer);

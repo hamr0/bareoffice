@@ -1,11 +1,13 @@
 // The worker thread of server.js: runs the tools of tools.js, one call at a time, as the server posts them. The library is
-// synchronous, so a call can only be stopped from outside, by ending this thread; the write gate keeps that safe (D40).
+// synchronous, so a call can only be stopped from outside, by ending this thread; the two gates keep that safe (D40).
 import { parentPort, workerData } from 'node:worker_threads';
 import { isBug } from '../guard.js';
 import { setWriteGate } from '../store.js';
-import { createTools, FREE, WRITING, STOPPED } from './tools.js';
+import { setUnzipGate } from '../zip.js';
+import { createTools, FREE, WRITING, STOPPED, UNZIPPING } from './tools.js';
 
 const MAX_MESSAGE = 2000;
+const STOP = 'the call was stopped: nothing is written';
 const port = /** @type {import('node:worker_threads').MessagePort} */ (parentPort);
 /** @type {Map<string, import('../types.js').Doc>} */
 const docs = workerData.docs;
@@ -16,7 +18,15 @@ const answer = (/** @type {string} */ text, /** @type {boolean} */ isError) => (
 
 port.on('message', (/** @type {{name: string, args: any, flag: Int32Array}} */ { name, args, flag }) => {
   setWriteGate(() => {
-    if (Atomics.compareExchange(flag, 0, FREE, WRITING) === STOPPED) throw new Error('the call was stopped: nothing is written');
+    if (Atomics.compareExchange(flag, 0, FREE, WRITING) === STOPPED) throw new Error(STOP);
+  });
+  setUnzipGate((unzip) => {
+    if (Atomics.compareExchange(flag, 0, FREE, UNZIPPING) === STOPPED) throw new Error(STOP);
+    try { return unzip(); } finally {
+      // only from UNZIPPING: a call that is writing stays WRITING. STOPPED: the server waits to end this thread, so it is told
+      // here; some callers catch errors and go on, and the rest of the call can be long
+      if (Atomics.compareExchange(flag, 0, UNZIPPING, FREE) === STOPPED) { port.postMessage({ stopped: true }); throw new Error(STOP); }
+    }
   });
   port.postMessage({ started: true });
   let out;

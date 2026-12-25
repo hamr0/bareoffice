@@ -767,6 +767,15 @@ Pass marks: (1) a call whose limit passes during an unzip is refused with the sa
 
 One old test changed: "the worker writes nothing for a call the server has stopped" now uses a file that is not compressed. On a compressed one a stopped call ends at the unzip and would never reach the write gate the test is about. What it asserts is the same.
 
+**Result, step 9 (2026-12-25): all four marks met.** No agent run and no cost.
+
+1. A limit that passes during an unzip: refused with the same words once the unzip has ended, and the server answers the next call. The test failed on the old code 5 times of 5.
+2. A stopped call starts no other unzip and writes nothing; without the write gate its test fails. A call that is writing and unzips meanwhile still gives its real answer.
+3. Aimed stops on the real server. The orchestrator's, with the gap held open: old code 3 aborts in about 23 stops, new code 0 in 371. The builder's, with no gap held open: old 5 in 1,053, new 0 in 1,100.
+4. Full suite with the POC's judge tests: 598 tests, 597 pass, 0 fail, 1 skipped, run in four groups; the walk passes. "Stops at many moments": 20 of 20.
+
+Not run: Windows, macOS, other Node versions, a stop during a very large unzip.
+
 **Borrowed from mailproof (D14, copied with a header):** `src/mcp/protocol.js` (messages over stdio), `src/mcp/schema.js` (input check). Not taken: its `errors.js` and its generated tool list (see the step 3 plan), accounts, its extra audit log (the ledger is ours), its menu. No new dependency.
 
 **Out of scope for Module 1:** other formats, HTTP or remote servers, any UI, installing itself into a client's config, stopping an agent's own shell.
