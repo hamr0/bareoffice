@@ -13,7 +13,17 @@ export const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 
 export const fixture = (name) => path.join(FIXTURES, `${name}.docx`);
 export const A = { actor: 'agent:t' };
 export const sha = (b) => createHash('sha256').update(b).digest('hex');
-export const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'bo-'));
+// Every folder tmp() made is removed when the test process exits. Cleaning up never throws, so it cannot change the result of a run.
+const made = [];
+const rm = (d) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+// lstat, never stat: a link is not opened or entered, so nothing outside the folder is touched.
+const openModes = (d) => { if (!fs.lstatSync(d).isDirectory()) return; fs.chmodSync(d, 0o700); for (const n of fs.readdirSync(d)) openModes(path.join(d, n)); };
+const remove = (d) => { try { rm(d); } catch { try { openModes(d); rm(d); } catch { /* left behind */ } } };
+export const tmp = () => {
+  if (!made.length) process.on('exit', () => made.forEach(remove));
+  made.push(fs.mkdtempSync(path.join(os.tmpdir(), 'bo-')));
+  return made.at(-1);
+};
 const noModes = process.getuid?.() === 0 ? 'root ignores file modes' : process.platform === 'win32' ? 'Windows has no POSIX file modes (chmod is a no-op)' : '';
 export const skipRoot = noModes ? { skip: noModes } : {};
 

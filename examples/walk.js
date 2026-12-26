@@ -1,5 +1,5 @@
 // node examples/walk.js [--no-bench]   (npm run walk)
-// One walk through all seven functions on a COPY of test/fixtures/fixture.docx, with a throwaway store
+// One walk through all eight functions on a COPY of test/fixtures/fixture.docx, with a throwaway store
 // (a temp BAREOFFICE_HOME, never your real ~/.bareoffice). Every step prints what it did, what it expected,
 // what it got, ✓ or ✗, and the milliseconds it took. Then a speed section times each function on a
 // 1500-paragraph document against a budget. Exits 1 if anything fails. --no-bench skips the speed section
@@ -61,6 +61,15 @@ step('Open the document. Every paragraph gets an ID and the ledger starts.', 'a 
   must(fs.existsSync(ledger), 'no ledger file');
   must(d.ids.length > 0, 'no paragraph IDs');
   return `${d.ids.length} paragraphs have IDs; ledger has ${ledgerLines().length} line(s)`;
+});
+
+step('Read paragraphs 2 to 4.', 'their IDs, addresses and text; no ledger line', () => {
+  const before = read();
+  const part = bo.read(d, 2, 4);
+  must(part.map((x) => x.addr).join() === 'p:2,p:3,p:4' && part.every((x, k) => x.chunk === d.ids[k + 1].id), 'not paragraphs 2 to 4');
+  must(part[2].text.startsWith('Paragraph number 3 '), `p:4 reads ${JSON.stringify(part[2].text)}`);
+  must(read() === before, 'the ledger changed');
+  return `${part.length} paragraphs, ${part[0].addr} to ${part.at(-1).addr}; ledger unchanged`;
 });
 
 step('Edit one paragraph (paragraph 3).', 'a "replace" line signed by agent:walk', () => {
@@ -219,7 +228,7 @@ function speed() {
    * (2026-12-20, 3 walks): first open ~34-44, open again ~33-40, find ~5-9, edit ~38-42, cite ~32-37, verify ~36-38, history ~1.7,
    * so the headroom today is about 6-9x, not 5x. A budget catches a real slowdown, not a noisy machine. checkCite is about
    * 0.1 ms, so its budget is a 2 ms floor rather than 5x. */
-  const BUDGET_MS = { 'first open': 300, 'open again': 280, find: 40, edit: 300, cite: 270, checkCite: 2, verify: 310, history: 12 };
+  const BUDGET_MS = { 'first open': 300, 'open again': 280, read: 40, find: 40, edit: 300, cite: 270, checkCite: 2, verify: 310, history: 12 };
   const body = Array.from({ length: PARAGRAPHS }, (_, i) => `<w:p><w:r><w:t>Paragraph ${i + 1} has its own words alpha${i + 1} beta${i + 1} gamma${i + 1}.</w:t></w:r></w:p>`).join('');
   const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
   const time = (fn) => { const t = performance.now(); fn(); return performance.now() - t; };
@@ -237,6 +246,7 @@ function speed() {
   const results = {
     'first open': measure((f) => ({ f }), ({ f }) => bo.open(f, A)),
     'open again': measure(reopened, ({ f }) => bo.open(f, A)),
+    read: measure(opened, ({ doc: dd }) => bo.read(dd)),
     find: measure(opened, ({ doc: dd }) => bo.find(dd, mid)),
     edit: measure(opened, ({ doc: dd }) => bo.edit(dd, { op: 'replace', chunk: dd.ids[PARAGRAPHS / 2].id, text: 'Changed by the walk.' }, A)),
     cite: measure(opened, ({ doc: dd }) => bo.cite(dd, dd.ids[PARAGRAPHS / 2].id, 'has its own words', A)),

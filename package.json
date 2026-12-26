@@ -1,10 +1,13 @@
 {
   "name": "bareoffice",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Headless library for agents to read and edit office documents, with a signed, hash-chained trail of every change.",
   "type": "module",
   "main": "./src/index.js",
   "types": "./types/index.d.ts",
+  "bin": {
+    "bareoffice": "src/cli.js"
+  },
   "exports": {
     ".": {
       "types": "./types/index.d.ts",

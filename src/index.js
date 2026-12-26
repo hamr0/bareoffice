@@ -1,19 +1,15 @@
 // bareoffice Module 0: docx chunks (paragraphs) with stable IDs, an RFC 6962 Merkle root, and a signed
-// hash-chained JSONL ledger, one file per document. Public API: open, find, edit, cite, checkCite, verify, history.
-import { verify as edVerify } from 'node:crypto';
+// hash-chained JSONL ledger, one file per document. Public API: open, read, find, edit, cite, checkCite, verify, history.
 import fs from 'node:fs';
 import { sha, rootOf, proveChunk, checkProof } from './merkle.js';
-import { guardPath } from './guard.js';
+import { guardPath, checkActor, isBug } from './guard.js';
 import { entryData, replaceEntry } from './zip.js';
-import { DOC_XML, loadDocx, paragraphs, soundTags, replaceText, insertAfter, insertBefore, deleteParagraph } from './docx.js';
+import { DOC_XML, loadDocx, paragraphs, soundTags, replaceText, insertAfter, insertBefore, moveParagraph, deleteParagraph, splice, tracksChanges } from './docx.js';
 import { newId, diff, applyChanges, replay } from './chunks.js';
 import {
-  writeAtomic, tempName, publicKey, signingKey, ledgerPath, readLedger, repairTornTail, appendLine, withLock, readSettled,
-  canon, lineHash, textMap, findText,
+  writeAtomic, tempName, publicKey, signingKey, ledgerPath, readLedger, repairTornTail, appendLine, withLock, textMap, findText,
 } from './store.js';
-
-/** Largest file we read whole. Bigger is refused before any read. */
-const MAX_FILE_BYTES = 128 * 1024 * 1024;
+import { readDocFile, checkLedger, badShape } from './check.js';
 
 /**
  * @typedef {import('./types.js').Doc} Doc
@@ -22,21 +18,6 @@ const MAX_FILE_BYTES = 128 * 1024 * 1024;
  * @typedef {import('./types.js').LogLine} LogLine
  */
 
-/** The caller names the actor (Module 1 fixes it at start-up). `unknown` is reserved for `outside` lines. */
-function checkActor(/** @type {unknown} */ actor) {
-  if (typeof actor !== 'string' || actor === '' || actor === 'unknown' || /[\u0000-\u001F]/.test(actor)) {
-    throw new Error('actor must be a non-empty string other than "unknown"');
-  }
-}
-
-/** Read a guarded document path. The size is checked before the read. @param {string} real */
-function readDocFile(real) {
-  const st = fs.statSync(real);
-  if (!st.isFile()) throw new Error(`not a regular file: ${real}`);
-  if (st.size > MAX_FILE_BYTES) throw new Error(`file too large (over ${MAX_FILE_BYTES} bytes): ${real}`);
-  return fs.readFileSync(real);
-}
-
 /** Macro-enabled files (.docm) are readable but never edited (D18): by extension, by content type, by a VBA part. */
 function isMacro(/** @type {import('./zip.js').Zip} */ zip, /** @type {string} */ real) {
   if (/\.docm$/i.test(real) || zip.entries.some((e) => e.name === 'word/vbaProject.bin')) return true;
@@ -44,16 +25,20 @@ function isMacro(/** @type {import('./zip.js').Zip} */ zip, /** @type {string} *
   return !!ct && entryData(ct).toString('utf8').includes('macroEnabled');
 }
 
-/** The ledger's lines, parsed. A line that is not JSON is reported by verify; open() cannot go on. @param {string} ledger */
-function readLines(ledger) {
-  try { return /** @type {LogLine[]} */ (readLedger(ledger).lines.map((l) => JSON.parse(l))); } catch { throw new Error('ledger has a line that is not valid JSON: run verify'); }
+/** The ledger's lines, parsed. A line that is not JSON or not a ledger line is reported by verify; nothing here can go on. @param {string} ledger */
+function logLines(ledger) {
+  /** @type {LogLine[]} */ let lines;
+  try { lines = readLedger(ledger).lines.map((l) => JSON.parse(l)); } catch { throw new Error('ledger has a line that is not valid JSON: run verify'); }
+  const bad = lines.findIndex(badShape);
+  if (bad >= 0) throw new Error(`ledger line ${bad + 1} is malformed: run verify`);
+  return lines;
 }
 
 /**
  * Open a docx: assign IDs on first sight, log an `outside` line if the file changed behind our back, then log `open`.
  * The IDs are never cached: they are the ledger replayed (first line's list, then every line's changes).
  * @when Start here: every read, edit and cite goes through the handle this returns. Open again after any outside change or any "file changed since open" error.
- * @fails Throws if the actor is bad, the path is outside what guardPath allows (the store itself, a link into it), the file is too large or not a readable docx, or the ledger does not replay to its last root (run verify). A document.xml with an unclosed `<w:t>` is not a readable docx: it throws 'unclosed <w:t>'. Throws 'ledger is busy' if another process holds this document's write lock for over 2 seconds (the document and the ledger are read under that lock). A file changed outside bareoffice does not fail: it is logged as an `outside` line.
+ * @fails Throws if the actor is bad, the path is outside what guardPath allows (the store itself, a link into it), the file is too large or not a readable docx, or the ledger does not replay to its last root (run verify). A document.xml with an unclosed `<w:t>` is not a readable docx: it throws 'unclosed <w:t>'. So is one with a character reference beyond Unicode (`&#x110000;` and up): 'bad character reference in word/document.xml'. Throws 'ledger is busy' if another process holds this document's write lock for over 2 seconds (the document and the ledger are read under that lock). A file changed outside bareoffice does not fail: it is logged as an `outside` line.
  * @param {string} file absolute path
  * @param {{actor: string}} opts
  * @returns {Doc}
@@ -73,11 +58,13 @@ export function open(file, { actor } = /** @type {any} */ ({})) {
     const buf = readDocFile(real);
     const { zip, paras, hs } = loadDocx(buf);
     const readOnly = isMacro(zip, real);
+    let trackChanges = false;
+    try { trackChanges = tracksChanges(zip); } catch { /* reading goes on; `edit` asks again and refuses with the reason */ }
     const fileHash = sha(buf);
     repairTornTail(ledger);
-    const lines = readLines(ledger);
+    const lines = logLines(ledger);
     /** @type {Doc} */
-    const doc = { path: real, ledger, fileHash, ids: [], readOnly };
+    const doc = { path: real, ledger, fileHash, ids: [], readOnly, trackChanges };
     if (!lines.length) {
       doc.ids = hs.map((h) => ({ id: newId(), h }));
       const root = rootOf(doc.ids);
@@ -116,80 +103,158 @@ function assertFresh(/** @type {Doc} */ doc) {
 }
 
 /**
- * Edit one chunk in place. Write order is intent first: the signed ledger line, then the file (atomic). The line is
- * the intent; if the file never follows, the next open() logs the difference as `outside`.
- * @when You must change the document: replace, insertAfter, insertBefore or delete one chunk, found by its ID. Only the touched paragraph's XML changes.
- * @fails A refusal changes neither the file nor the ledger. Refused: a bad actor, a macro-enabled file, an unknown chunk or op, an edit that changes nothing, a file changed since open (open it again). Every op, when the document has tracked changes not yet accepted or rejected (settle them in Word), when the chunk is in a text box that Word saved twice, or when word/document.xml has, or would get, broken tags (nesting, attributes; this is not XML validation) or holds markup with no end ('broken markup in word/document.xml'). replace, when the change touches text that is not plain typed text (a field, a form box or other content control that is not a mere wrapper, a symbol or emoji saved twice, ruby, anything unknown; words around it can be changed, one replace per side), when the change would reach across something that is not text (a check box, footnote mark, picture, symbol or equation; comments and bookmarks may be crossed) or add words exactly at one with typed text on both sides (such things are not in the text `find` sees: a non-breaking hyphen is, as "-"), when it would remove or add a tab or line break or remove or move a non-breaking hyphen, or when the paragraph holds a text box. insertAfter and insertBefore, when the new paragraph would land inside a field that spans paragraphs or inside such a content control. delete, when the paragraph is part of such a field or control, holds a section break or a text box, or is the last one a table cell or text box needs. Also throws 'ledger is busy' (another process held the write lock for over 2 seconds: try again), 'ledger moved on since this document was opened' (open again), and when the file cannot be written after the ledger line (open again).
- * @param {Doc} doc
+ * One op worked out on `state`: the next state, what its ledger line says, and the `cuts` of `state.xml` that make it (the
+ * target paragraph; for a move, where it was and where it goes). No side effects; throws the refusal.
+ * @param {{xml: string, paras: import('./docx.js').Para[], ids: import('./types.js').Chunk[]}} state
  * @param {Op} op
+ * @param {{author: string, date: string}} [by] set when Track Changes is on: the edit is written as marks by this author (D44)
+ */
+function applyOp({ xml, paras, ids }, op, by) {
+  let target = ''; // the XML of the paragraph the op points at: nothing outside it is removed
+  let from = 0;
+  let to = 0;
+  const at = (/** @type {unknown} */ cid) => {
+    const i = ids.findIndex((x) => x.id === cid);
+    if (i < 0) throw new Error(`no such chunk: ${cid}`);
+    ({ start: from, end: to } = paras[i]);
+    target = xml.slice(from, to);
+    // every op finds its target here; editing one copy of a twin would make apps show different words (D30)
+    if (paras[i].twin) throw new Error('paragraph is in a text box that Word saved twice: edit refused, change it in Word');
+    return i;
+  };
+  /** @type {string} */ let next;
+  /** @type {[number, number, string][]|undefined} */ let cuts;
+  /** @type {import('./types.js').Change[]} */ let changes;
+  /** @type {string[]} */ let texts;
+  /** @type {string|undefined} */ let anchor; // inserts and moves: the chunk the caller pointed at (D29)
+  /** @type {{spot: number, start: number}|undefined} */ let moved; // moves only: the new index, and where its XML then starts
+  const old = (/** @type {number} */ i) => `sha256:${ids[i].h}`;
+  const move = op.op === 'moveAfter' || op.op === 'moveBefore';
+  if (move && by) throw new Error('Track Changes is on: move it in Word');
+  if (!move && /** @type {any} */ (op).anchor !== undefined) throw new Error(`"anchor" is only for moveAfter and moveBefore, not ${op.op}`);
+  if (op.op === 'replace') {
+    const i = at(op.chunk);
+    next = replaceText(xml, paras[i], op.text, by);
+    changes = [{ chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: `sha256:${sha(op.text)}` }];
+    texts = [paras[i].text, op.text];
+  } else if (op.op === 'insertAfter' || op.op === 'insertBefore') {
+    const i = at(op.chunk);
+    next = (op.op === 'insertAfter' ? insertAfter : insertBefore)(xml, paras[i], op.text, by);
+    let spot = i; // where the new paragraph lands: after `i` means after the paragraphs inside it (a text box) too
+    if (op.op === 'insertAfter') do spot += 1; while (spot < paras.length && paras[spot].start < paras[i].end);
+    changes = [{ chunk: newId(), addr: `p:${spot + 1}`, before: null, after: `sha256:${sha(op.text)}` }];
+    texts = [op.text];
+    anchor = op.chunk;
+  } else if (op.op === 'delete') {
+    const i = at(op.chunk);
+    next = deleteParagraph(xml, paras[i], by);
+    // struck out, the paragraph stays in the file and reads as empty: the same chunk, with no words now
+    changes = [{ chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: by ? `sha256:${sha('')}` : null }];
+    texts = by ? [paras[i].text, ''] : [paras[i].text];
+  } else if (op.op === 'moveAfter' || op.op === 'moveBefore') {
+    if (/** @type {any} */ (op).text !== undefined) throw new Error(`${op.op} takes no "text": the paragraph moves as it is`);
+    if (op.anchor === undefined) throw new Error(`${op.op} needs "anchor", the chunk ID to put the paragraph next to`);
+    const r = at(op.anchor);
+    const i = at(op.chunk); // last: `target` is the paragraph that moves
+    const side = op.op === 'moveAfter' ? 'after' : 'before';
+    cuts = moveParagraph(xml, paras[i], paras[r], side);
+    const put = side === 'after' ? paras[r].end : paras[r].start;
+    const spot = paras.filter((p, k) => k !== i && p.start < put).length;
+    if (spot === i) throw new Error('edit changes nothing'); // onto itself, or where it already is
+    next = splice(xml, cuts);
+    // the same chunk ID, gone from the old place and there at the new one
+    changes = [{ chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: null }, { chunk: op.chunk, addr: `p:${spot + 1}`, before: null, after: old(i) }];
+    texts = [paras[i].text];
+    anchor = op.anchor;
+    moved = { spot, start: put <= paras[i].start ? put : put - target.length };
+  } else throw new Error(`unknown op: ${/** @type {any} */ (op).op}`);
+  if (next === xml) throw new Error('edit changes nothing');
+  cuts ??= [[from, to, next.slice(from, to + next.length - xml.length)]];
+  const nextIds = applyChanges(ids, changes);
+  // Text hashes cannot see broken structure, so the tags must be sound (D31). The target is checked as it was too,
+  // as a delete can remove a bad tag; the whole old XML only to choose the message.
+  if (!soundTags(next) || !soundTags(target)) {
+    if (!soundTags(xml)) throw new Error('word/document.xml already has broken tags: edit refused');
+    if (!soundTags(next)) throw new Error('edit would break the XML tags of word/document.xml: refused');
+  }
+  // Safety net: the edited file must parse to exactly the chunk list we are about to log. Hashes cannot tell identical
+  // paragraphs apart, so a moved ID must also sit at the very XML that was moved.
+  const after = paragraphs(next);
+  if (after.length !== nextIds.length || after.some((p, k) => sha(p.text) !== nextIds[k].h) || (moved && after[moved.spot].start !== moved.start)) throw new Error('edit would not apply cleanly: refused');
+  return { state: { xml: next, paras: after, ids: nextIds }, cuts, changes, text: textMap(texts), anchor };
+}
+
+/**
+ * Edit chunks in place: one op, or a list of them applied in order, each seeing the result of the ones before. Every op is
+ * checked in memory before anything is written, and before the write lock is taken. Then, under the lock, one op at a time, the write order is intent first: the signed ledger
+ * line, then the file (atomic). The line is the intent; if the file never follows, the next open() logs the difference as `outside`.
+ * Each op gets its own ledger line. In one list, two `insertAfter` on the same chunk (or two `moveAfter` on the same anchor) land
+ * in reverse order, because each goes right after that chunk; and an op cannot point at a paragraph inserted earlier in the same list, as its ID is not known yet.
+ * @when You must change the document: replace, insertAfter, insertBefore, delete, moveAfter or moveBefore chunks, found by their IDs. Reorder with a move (`{op: 'moveAfter', chunk, anchor}`): the chunk keeps its ID, history and look. Give a list to make several changes that are all checked before any is written. Only the touched paragraphs' XML changes; a moved one goes over byte for byte. With Track Changes switched on in the document (`doc.trackChanges`), edits are written as Word tracked changes by `<actor> (bareoffice)` and wait until a person accepts or rejects them in Word: a deleted paragraph stays, struck out, and reads as empty.
+ * @fails A refusal changes neither the file nor the ledger (nor the handle), for a list too: one bad op refuses them all, and the message names it (`edit 3 of 5: ...`). Refused: an empty list, a bad actor, a macro-enabled file, a log begun by an older bareoffice that read the paragraphs differently (verify reports 'root recomputed from the file differs from last logged root_after', or 'file has N paragraphs, the ledger has M' when the number of paragraphs differs: move the document's log out of the store, keeping it, and open the document again to start a new one), an unknown chunk (also one deleted earlier in the list) or op, an edit that changes nothing, a file changed since open (open it again). Every op, when the document has tracked changes by anyone else, not yet accepted or rejected (settle them in Word; bareoffice's own are the insertions and deletions whose author ends in ' (bareoffice)'), when the chunk is in a text box that Word saved twice, when word/settings.xml cannot be read, or when word/document.xml has, or would get, broken tags (nesting, attributes; this is not XML validation) or holds markup with no end or a raw `<` in an attribute value ('broken markup in word/document.xml'). moveAfter and moveBefore, when "anchor" is missing or "text" is given (and "anchor" on any other op is refused), when the paragraph or the anchor is not directly in the body (table, text box, content control), when the paragraph holds anything but typed text and its look (no section break), tabs, line breaks, non-breaking hyphens, links, and bookmarks that begin and end in it (the message names the element found: move it in Word), when the paragraph is part of a field that spans paragraphs or would land inside one, when it keeps two tables apart or is the last paragraph after a table, and when it is already in that place. replace compares the old and new text word by word and checks each separate change on its own: all are made or none. replace, when a change touches text that is not plain typed text (a field, a form box or other content control that is not a mere wrapper, a symbol or emoji saved twice, ruby, anything unknown; words around it can be changed), when one change would reach across something that is not text (a check box, footnote mark, picture, symbol or equation; comments and bookmarks may be crossed) or add words exactly at one with typed text on both sides (such things are not in the text `find` sees: a non-breaking hyphen is, as "-"), when it would remove a tab, line break or non-breaking hyphen already there (or move one), or when the paragraph holds a text box. replace, insertAfter and insertBefore, when the new text holds a line break (a tab may be written). insertAfter and insertBefore, when the new paragraph would land inside a field that spans paragraphs or inside such a content control. delete, when the paragraph is part of such a field or control, holds a form piece (a content control that is not a mere wrapper, other than a citation, or an old-style form field, in a text box inside it too: remove the paragraph in Word), a section break or a text box, or is the last one a table cell or text box needs. replace, delete and moves of a paragraph that holds a tracked change of bareoffice's own, on its words or its paragraph mark ('the paragraph has an earlier tracked change made by bareoffice': other paragraphs can be edited, and it may still be the anchor of an insert); so a second op on the same paragraph in one list, with Track Changes on. With Track Changes on: moveAfter and moveBefore always ('Track Changes is on: move it in Word'); an insert unless a paragraph follows it in the same body, cell or box, or it goes after the last paragraph of the body; delete unless a paragraph follows in the same body, cell or box, or when the paragraph holds anything but typed text and its look, tabs, line breaks, non-breaking hyphens, links, and bookmarks that begin and end in it (a field, picture, footnote mark, comment, content control and the like: do it in Word); an actor name with a character XML cannot hold. With Track Changes off and changes of bareoffice's still open: an insert or move to a place where rejecting them would join other words to the new paragraph, and delete or move of the last paragraph of a cell, box or body under a struck-out one. The write lock is held only while writing, so a refusal for the content of an edit does not wait for it, and a long list does not keep others out while it is worked out. Also throws 'ledger is busy' (another process held the write lock for over 2 seconds: try again), 'ledger moved on since this document was opened' (open again: another process wrote meanwhile, also while this list was being worked out; nothing was written), and when the file cannot be written after the ledger line (open again; on Windows, where another program that has the file open blocks the save, it is first tried again for up to 1 second in all for a list, counted from the first refused save; a change that program saved meanwhile stops it, but one saved while the file is being checked can be overwritten). If something fails while a list is being written (another program changed the file, a write failed), the ops before it stay written: the message says how many ('2 of 5 edits were written, the rest were not: ...') and the handle matches them.
+ * @param {Doc} doc
+ * @param {Op|Op[]} ops
  * @param {{actor: string}} opts
  * @returns {void}
  * @example
  * const [hit] = find(doc, 'net 30 days');
  * edit(doc, { op: 'replace', chunk: hit.chunk, text: 'Payment is due within 14 days.' }, { actor: 'agent:a' });
+ * edit(doc, [{ op: 'insertAfter', chunk: hit.chunk, text: 'Late payment bears interest.' }, { op: 'delete', chunk: doc.ids[0].id }], { actor: 'agent:a' });
  */
-export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
+export function edit(doc, ops, { actor } = /** @type {any} */ ({})) {
   checkActor(actor);
   if (doc.readOnly) throw new Error('macro-enabled file: edit refused');
+  const many = Array.isArray(ops);
+  const list = Array.isArray(ops) ? ops : [ops];
+  if (!list.length) throw new Error('no edits: the list is empty');
   signingKey(); // fail before anything is written
-  // the lock spans the file read, the log line and the file replace: one pair, never a ledger ahead of the file
+  // Worked out before the lock, which is held only to write: a long list takes seconds, and other writers give up after 2.
+  // What is read here is checked again under the lock: assertFresh (the file) and appendLine (the ledger) before each line.
+  const { zip, xml, paras, hs } = loadDocx(assertFresh(doc));
+  // These are the logged bytes, so another reading of them means an older bareoffice wrote the log (PRD known limit 7).
+  if (hs.length !== doc.ids.length || doc.ids.some((x, k) => x.h !== hs[k])) {
+    throw new Error("this document's log was begun by an older bareoffice that read its paragraphs differently: edit refused, nothing was written. A person can move its log out of the store (keep it: it is the record of the old history) and open the document again, which starts a new log");
+  }
+  // First every op, in memory. Kept per op: only its own piece of XML.
+  let state = { xml, paras, ids: doc.ids };
+  const by = tracksChanges(zip) ? { author: actor, date: new Date().toISOString().replace(/\.\d+Z$/, 'Z') } : undefined;
+  let root = rootOf(state.ids); // one root per edit: each one's root_after is the next one's root_before
+  const plan = list.map((op, n) => {
+    let made;
+    try { made = applyOp(state, op, by); } catch (e) {
+      if (!many || isBug(e)) throw e;
+      throw new Error(`edit ${n + 1} of ${list.length}: ${/** @type {Error} */ (e).message}`);
+    }
+    const { cuts, changes, anchor } = made;
+    state = made.state;
+    const rootBefore = root;
+    root = rootOf(state.ids);
+    // copied: a slice of a string keeps the whole string alive
+    return { changes, anchor, op: op.op, rootBefore, rootAfter: root, ...structuredClone({ cuts, text: made.text }) };
+  });
+  // Then write them, one at a time. The lock spans the log lines and the file replaces: never a ledger more than one line ahead of the file.
   withLock(doc.ledger, () => {
-    const buf = assertFresh(doc);
-    const { zip, xml, paras } = loadDocx(buf);
-    let target = ''; // the XML of the paragraph the op points at: nothing outside it is removed
-    const at = (/** @type {unknown} */ cid) => {
-      const i = doc.ids.findIndex((x) => x.id === cid);
-      if (i < 0) throw new Error(`no such chunk: ${cid}`);
-      target = xml.slice(paras[i].start, paras[i].end);
-      // every op finds its target here; editing one copy of a twin would make apps show different words (D30)
-      if (paras[i].twin) throw new Error('paragraph is in a text box that Word saved twice: edit refused, change it in Word');
-      return i;
-    };
-    /** @type {string} */ let next;
-    /** @type {import('./types.js').Change} */ let change;
-    /** @type {string[]} */ let texts;
-    /** @type {string|undefined} */ let anchor; // inserts only: the chunk the caller pointed at (D29)
-    const old = (/** @type {number} */ i) => `sha256:${doc.ids[i].h}`;
-    if (op.op === 'replace') {
-      const i = at(op.chunk);
-      next = replaceText(xml, paras[i], op.text);
-      change = { chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: `sha256:${sha(op.text)}` };
-      texts = [paras[i].text, op.text];
-    } else if (op.op === 'insertAfter' || op.op === 'insertBefore') {
-      const i = at(op.chunk);
-      next = (op.op === 'insertAfter' ? insertAfter : insertBefore)(xml, paras[i], op.text);
-      let to = i; // where the new paragraph lands: after `i` means after the paragraphs inside it (a text box) too
-      if (op.op === 'insertAfter') do to += 1; while (to < paras.length && paras[to].start < paras[i].end);
-      change = { chunk: newId(), addr: `p:${to + 1}`, before: null, after: `sha256:${sha(op.text)}` };
-      texts = [op.text];
-      anchor = op.chunk;
-    } else if (op.op === 'delete') {
-      const i = at(op.chunk);
-      next = deleteParagraph(xml, paras[i]);
-      change = { chunk: op.chunk, addr: `p:${i + 1}`, before: old(i), after: null };
-      texts = [paras[i].text];
-    } else throw new Error(`unknown op: ${/** @type {any} */ (op).op}`);
-    if (next === xml) throw new Error('edit changes nothing');
-    const ids = applyChanges(doc.ids, [change]);
-    // Text hashes cannot see broken structure, so the tags must be sound (D31). The target is checked as it was too,
-    // as a delete can remove a bad tag; the whole old XML only to choose the message.
-    if (!soundTags(next) || !soundTags(target)) {
-      if (!soundTags(xml)) throw new Error('word/document.xml already has broken tags: edit refused');
-      if (!soundTags(next)) throw new Error('edit would break the XML tags of word/document.xml: refused');
+    let now = xml;
+    const retry = { end: 0, check: () => { assertFresh(doc); } }; // shared by every save of this list
+    for (const [written, step] of plan.entries()) {
+      try {
+        now = splice(now, step.cuts);
+        const out = replaceEntry(zip, DOC_XML, Buffer.from(now, 'utf8'));
+        const ids = applyChanges(doc.ids, step.changes);
+        assertFresh(doc); // right before the line: another program's change made since open stops the edit
+        appendLine(doc.ledger, { actor, op: step.op, changes: step.changes, text: step.text, rootBefore: step.rootBefore, rootAfter: step.rootAfter, fileAfter: `sha256:${sha(out)}`, anchor: step.anchor });
+        try {
+          writeAtomic(doc.path, out, fs.statSync(doc.path).mode & 0o777, retry);
+        } catch (e) {
+          throw new Error(`edit is logged but the file could not be written (${/** @type {Error} */ (e).message}): open the file again`);
+        }
+        doc.ids = ids;
+        doc.fileHash = sha(out);
+      } catch (e) {
+        if (!written) throw e;
+        throw new Error(`${written} of ${list.length} edits were written, the rest were not: ${/** @type {Error} */ (e).message}`);
+      }
     }
-    // Safety net: the edited file must parse to exactly the chunk list we are about to log.
-    const after = paragraphs(next).map((p) => sha(p.text));
-    if (after.length !== ids.length || after.some((h, k) => h !== ids[k].h)) throw new Error('edit would not apply cleanly: refused');
-    const out = replaceEntry(zip, DOC_XML, Buffer.from(next, 'utf8'));
-    const rootBefore = rootOf(doc.ids);
-    appendLine(doc.ledger, { actor, op: op.op, changes: [change], text: textMap(texts), rootBefore, rootAfter: rootOf(ids), fileAfter: `sha256:${sha(out)}`, anchor });
-    try {
-      writeAtomic(doc.path, out, fs.statSync(doc.path).mode & 0o777);
-    } catch (e) {
-      throw new Error(`edit is logged but the file could not be written (${/** @type {Error} */ (e).message}): open the file again`);
-    }
-    doc.ids = ids;
-    doc.fileHash = sha(out);
   });
 }
 
@@ -198,6 +263,24 @@ export function edit(doc, op, { actor } = /** @type {any} */ ({})) {
  */
 function chunkTexts(doc) {
   return loadDocx(assertFresh(doc)).paras.map((p) => p.text);
+}
+
+/**
+ * The chunks and their text, all of them or those from `from` to `to`, counted from 1 like `p:N`, both inclusive. Reads
+ * only and is not a ledger line: `open` already logged that the document was read.
+ * @when You need the words of the document, or of a stretch of it, not only where some words are (that is `find`).
+ * @fails Throws if `from` or `to` is not a whole number of at least 1, if `to` is before `from`, or if the file changed since `open` ("file changed since open"). `to` past the end stops at the end; `from` past the end is an empty array.
+ * @param {Doc} doc
+ * @param {number} [from] first paragraph; default the first
+ * @param {number} [to] last paragraph; default the last
+ * @returns {{chunk: string, addr: string, text: string}[]} in document order: chunk ID, position (`p:N`), text
+ * @example
+ * for (const { addr, text } of read(doc, 1, 20)) console.log(addr, text);
+ */
+export function read(doc, from = 1, to = undefined) {
+  const whole = (/** @type {number} */ n) => Number.isInteger(n) && n >= 1;
+  if (!whole(from) || (to !== undefined && (!whole(to) || to < from))) throw new Error('read needs whole numbers of at least 1, with "to" not before "from"');
+  return chunkTexts(doc).slice(from - 1, to).map((text, k) => ({ chunk: doc.ids[from - 1 + k].id, addr: `p:${from + k}`, text }));
 }
 
 /**
@@ -287,96 +370,19 @@ export function checkCite(c) {
  * if (!v.ok) console.log(v.problems);
  */
 export function verify(file) {
-  /** @type {string[]} */ const problems = [];
-  /** @type {{line: number, hash: string}[]} */ const redacted = [];
   const real = guardPath(file);
   const ledger = ledgerPath(real);
   if (!fs.existsSync(ledger)) return { ok: false, problems: ['no log for this file'] };
-  // the ledger and the file are read together with no write in flight (readSettled takes no lock and writes nothing)
-  /** @type {Buffer|null} */ let buf = null;
-  /** @type {Error|null} */ let bufErr = null;
-  const { lines, torn } = readSettled(ledger, () => {
-    buf = null; bufErr = null;
-    try { buf = readDocFile(real); } catch (e) { bufErr = /** @type {Error} */ (e); }
-    return readLedger(ledger);
-  });
-  if (torn) problems.push('ledger ends in a torn line (interrupted append): open the file again to repair it');
-  const pub = publicKey();
-  if (!pub) problems.push('key.pub missing');
-  /** @type {LogLine|null} */ let prev = null;
-  /** @type {import('./types.js').Chunk[]|null} */ let ids = null; // the ledger replayed so far; null once it stops fitting
-  lines.forEach((raw, n) => {
-    const at = `line ${n + 1}`;
-    /** @type {LogLine} */ let o;
-    try { o = JSON.parse(raw); } catch { problems.push(`${at}: not valid JSON`); prev = null; ids = null; return; }
-    const s = o?.signed;
-    // everything read below without a try must have a shape that cannot throw on a hand-damaged line
-    if (!s || typeof s !== 'object' || typeof o.sig !== 'string' || !Array.isArray(s.changes) || !s.changes.every((c) => c && typeof c === 'object')
-      || (s.seq && typeof s.seq === 'object') || (n === 0 && Array.isArray(s.ids) && !s.ids.every((x) => typeof x?.h === 'string'))) {
-      problems.push(`${at}: malformed (bad or missing signed part, signature, seq, changes or ids)`); prev = null; ids = null; return;
-    }
-    if (s.seq !== n) problems.push(`${at}: seq is ${s.seq}, expected ${n} (line missing or reordered)`);
-    if (s.prev !== (prev ? lineHash(prev) : null)) problems.push(`${at}: prev hash does not match the line before (chain broken)`);
-    if (prev && s.root_before !== prev.signed.root_after) problems.push(`${at}: root_before is not the previous root_after`);
-    const ok = pub && o.sig.startsWith('ed25519:') && edVerify(null, Buffer.from(canon(s)), pub, Buffer.from(o.sig.slice(8), 'base64'));
-    if (!ok) problems.push(`${at}: bad signature`);
-    // the chunk list: the first line carries it, every later line changes it, and the root says whether that fits
-    const changed = s.changes.some((c) => c.before !== c.after);
-    try {
-      if (n === 0) {
-        if (s.op !== 'open' || s.path !== real || !Array.isArray(s.ids)) problems.push(`${at}: the first line must be an open line for ${real}`);
-        ids = /** @type {import('./types.js').Chunk[]} */ (s.ids).map((x) => ({ id: x.id, h: x.h }));
-      } else if (ids) ids = applyChanges(ids, s.changes);
-      if (ids && (n === 0 || changed) && rootOf(ids) !== s.root_after) problems.push(`${at}: the chunk list does not hash to root_after`);
-    } catch { problems.push(`${at}: its changes do not fit the chunk list`); ids = null; }
-    if (n > 0 && !changed && s.root_after !== s.root_before) problems.push(`${at}: root changed with no change`);
-    // text: not signed. Mismatch = tampering; blank or missing = redaction
-    const text = o.text ?? {};
-    if (typeof text !== 'object' || Array.isArray(text)) problems.push(`${at}: text is not a map`);
-    else {
-      for (const [k, v] of Object.entries(text)) {
-        if (!/^sha256:[0-9a-f]{64}$/.test(k)) problems.push(`${at}: text key is not a hash: ${k.slice(0, 20)}`);
-        else if (typeof v === 'string' && `sha256:${sha(v)}` === k) continue;
-        else if (v === '' || v === null) redacted.push({ line: n + 1, hash: k });
-        else problems.push(`${at}: text does not match its hash ${k.slice(0, 19)} (tampered)`);
-      }
-      const want = [...s.changes.flatMap((c) => [c.before, c.after]), ...(n === 0 && Array.isArray(s.ids) ? s.ids.map((x) => `sha256:${x.h}`) : [])];
-      if (s.op === 'cite') {
-        const qh = s.quote_hash;
-        if (typeof qh !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(qh)) problems.push(`${at}: cite line has no valid quote_hash`);
-        else {
-          want.push(qh);
-          const allowed = new Set(want);
-          for (const k of Object.keys(text)) if (!allowed.has(k)) problems.push(`${at}: cite text holds words that are not the signed quote_hash (swapped quote)`);
-        }
-      }
-      for (const h of new Set(want)) if (typeof h === 'string' && !(h in text)) redacted.push({ line: n + 1, hash: h });
-    }
-    prev = o;
-  });
-  const last = prev;
-  if (!last) { problems.push('ledger is empty or unreadable at the end'); return { ok: false, problems }; }
-  const lastSigned = /** @type {LogLine} */ (last).signed;
-  if (bufErr) problems.push(`file unreadable: ${/** @type {Error} */ (bufErr).message}`);
-  if (buf && `sha256:${sha(buf)}` !== lastSigned.file_after) problems.push('file on disk differs from last logged state (changed outside bareoffice)');
-  if (buf && ids) {
-    try {
-      const { hs } = loadDocx(buf);
-      const now = /** @type {import('./types.js').Chunk[]} */ (ids);
-      if (hs.length !== now.length) problems.push(`file has ${hs.length} paragraphs, the ledger has ${now.length}`);
-      else if (rootOf(now.map((x, k) => ({ id: x.id, h: hs[k] }))) !== lastSigned.root_after) problems.push('root recomputed from the file differs from last logged root_after');
-    } catch (e) { problems.push(`file unreadable: ${/** @type {Error} */ (e).message}`); }
-  }
-  return { ok: problems.length === 0, problems, ...(redacted.length ? { redacted } : {}) };
+  return checkLedger({ real, ledger, pub: publicKey(), samePath: true }).result;
 }
 
 /**
- * The ledger read back, with before/after texts from its text maps (null when redacted). A `cite` event also carries `quote`: the quoted words, or null when redacted or not matching its signed `quote_hash`. An `insertAfter` or `insertBefore` event carries `anchor`: the chunk ID the caller pointed at. One chunk, or the whole document.
+ * The ledger read back, with before/after texts from its text maps (null when redacted). A `cite` event also carries `quote`: the quoted words, or null when redacted or not matching its signed `quote_hash`. An `insertAfter`, `insertBefore`, `moveAfter` or `moveBefore` event carries `anchor`: the chunk ID the caller pointed at; a move's two changes are the same chunk, at its old address and at its new one. An `open` event carries `version`, the bareoffice that wrote it (absent on older lines). One chunk, or the whole document.
  * @when You need to know who changed what and when: the whole timeline of the document, or of one chunk by its ID (the ID survives inserts and deletes).
- * @fails Throws if the path is refused, there is no ledger for the file ('no log for this file'), or a ledger line is not valid JSON (run verify). A redacted text comes back as null, not an error.
+ * @fails Throws if the path is refused, there is no ledger for the file ('no log for this file'), or a ledger line is not valid JSON or is malformed (the message says which, run verify). A redacted text comes back as null, not an error.
  * @param {string} file absolute path
  * @param {string} [chunkId]
- * @returns {{seq: number, ts: string, actor: string, op: string, quote?: string|null, anchor?: string, changes: {chunk: string, addr: string, before: string|null, after: string|null, before_text: string|null, after_text: string|null}[]}[]}
+ * @returns {{seq: number, ts: string, actor: string, op: string, version?: string, quote?: string|null, anchor?: string, changes: {chunk: string, addr: string, before: string|null, after: string|null, before_text: string|null, after_text: string|null}[]}[]}
  * @example
  * for (const e of history('/home/me/work/report.docx', chunkId)) console.log(e.seq, e.actor, e.op, e.changes[0].after_text);
  */
@@ -384,9 +390,10 @@ export function history(file, chunkId) {
   const real = guardPath(file);
   const ledger = ledgerPath(real);
   if (!fs.existsSync(ledger)) throw new Error('no log for this file');
-  const lines = readLines(ledger);
+  const lines = logLines(ledger);
   return lines.map((l, k) => ({ o: l.signed, k })).map(({ o, k }) => ({
     seq: o.seq, ts: o.ts, actor: o.actor, op: o.op,
+    ...(o.version ? { version: o.version } : {}),
     ...(o.quote_hash ? { quote: findText([lines[k]], o.quote_hash) } : {}),
     ...(o.anchor ? { anchor: o.anchor } : {}),
     changes: o.changes.filter((c) => !chunkId || c.chunk === chunkId).map((c) => ({

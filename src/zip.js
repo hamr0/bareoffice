@@ -10,6 +10,14 @@ const LOCAL_SIG = 0x04034b50;
 /** Inflate cap per entry: a small zip can never expand past this. */
 export const MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
 
+/** @type {(unzip: () => Buffer) => Buffer} */ let gate = (unzip) => unzip();
+/**
+ * Not public API. `fn` runs every unzip of this thread: it must call `unzip` and give back what it returns, or throw to
+ * stop it. How the MCP worker keeps from being ended in the middle of one, which aborts Node (D40).
+ * @param {typeof gate} fn
+ */
+export function setUnzipGate(fn) { gate = fn; }
+
 /**
  * @typedef {object} ZipEntry
  * @property {string} name
@@ -89,7 +97,7 @@ export function entryData(entry) {
   const raw = entry.local.subarray(30 + nameLen + extraLen, 30 + nameLen + extraLen + entry.compSize);
   let data;
   if (entry.method === 0) data = Buffer.from(raw);
-  else if (entry.method === 8) data = inflateRawSync(raw, { maxOutputLength: MAX_UNCOMPRESSED_BYTES });
+  else if (entry.method === 8) data = gate(() => inflateRawSync(raw, { maxOutputLength: MAX_UNCOMPRESSED_BYTES }));
   else throw new Error(`unsupported method ${entry.method}`);
   if (data.length !== entry.uncompSize) throw new Error(`${entry.name}: size mismatch`);
   if (crc32(data) !== entry.crc) throw new Error(`${entry.name}: crc mismatch`);

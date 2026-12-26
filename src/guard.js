@@ -2,6 +2,7 @@
 // "nearest existing ancestor + tail" walk) and src/primitives/fs-config.js@30e5904 (the entry rules:
 // a path must be a non-empty string, must not start with "~", must be absolute).
 // Cut down to ONE rule: a path handed to bareoffice must never resolve inside the store home.
+// Not borrowed: checkActor, isBug and isInside, the other checks on what bareoffice is handed, shared with the MCP server.
 // Local change: a backslash is a path separator only on Windows (toSlash); on POSIX it is an ordinary
 // filename character, so `a\b.docx` and `a/b.docx` are two different files.
 // Gone from the original: scopes, deny lists, the read/write distinction, config caching. The store
@@ -16,6 +17,16 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
+
+/** The caller names the actor (the MCP server fixes it at start-up, D20). `unknown` is reserved for `outside` lines. */
+export function checkActor(/** @type {unknown} */ actor) {
+  if (typeof actor !== 'string' || actor === '' || actor === 'unknown' || /[\u0000-\u001F]/.test(actor)) {
+    throw new Error('actor must be a non-empty string other than "unknown"');
+  }
+}
+
+/** A fault in the code, not a refusal of what was asked: it must never be passed on as one. */
+export const isBug = (/** @type {unknown} */ e) => e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError;
 
 /** Where the audit store lives: BAREOFFICE_HOME, else ~/.bareoffice. Must be absolute. Read on every call. */
 export function storeHome() {
@@ -41,6 +52,9 @@ function within(p, base) {
   if (b.endsWith('/')) b = b.slice(0, -1);
   return p === b || p.startsWith(`${b}/`);
 }
+
+/** Whether the resolved path `p` is the resolved folder `folder` or inside it (the MCP server's --folder). @param {string} p @param {string} folder */
+export const isInside = (p, folder) => within(norm(p), norm(folder));
 
 // An honest path is a handful of segments deep; 200 is far past that and stands in for a loop the platform did not report.
 const MAX_WALK = 200;

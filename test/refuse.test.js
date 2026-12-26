@@ -8,7 +8,7 @@ import * as bo from '../src/index.js';
 import { readZip, replaceEntry } from '../src/zip.js';
 import * as docx from '../src/docx.js';
 import {
-  A, FC, T, sha, sandbox, docXml, logPath, logLines, fixture, refused, idOf, makeZip, bodyXml, miniDocx, good, patchCentral,
+  A, FC, T, sha, sandbox, docXml, logPath, logLines, fixture, refused, idOf, makeZip, bodyXml, miniDocx, good, patchCentral, texts,
 } from './helpers.js';
 const { paragraphs, replaceText, loadDocx, insertAfter } = docx;
 const soundTags = (xml) => docx.soundTags(xml); // looked up per call, so one missing export fails only its own tests
@@ -147,6 +147,13 @@ const HOSTILE = {
   'AlternateContents nested inside one paragraph': '<w:p>' + rep('<mc:AlternateContent><mc:Choice>', N) + '<w:t>a</w:t>' + rep('</mc:Choice></mc:AlternateContent>', N) + '</w:p>',
   'many unclosed <w:noBreakHyphen with one >': '<w:p>' + rep('<w:noBreakHyphen ', N) + '/></w:p>',
   'unclosed mc tags with no closing >': '<w:p>' + rep('<mc:AlternateContent ', N) + rep('<mc:Choice ', N) + '</w:p>',
+  'many unclosed <w:tab before one >': '<w:p>' + rep('<w:tab ', N) + '></w:p>',
+  'many unclosed <w:br before one >': '<w:p>' + rep('<w:br ', N) + '></w:p>',
+  'many unclosed <w:cr before one >': '<w:p>' + rep('<w:cr ', N) + '></w:p>',
+  'comments with no end in a paragraph': '<w:p>' + rep('<!--', N) + '</w:p>',
+  'CDATA with no end in a paragraph': '<w:p>' + rep('<![CDATA[', N) + '</w:p>',
+  'instructions with no end in a paragraph': '<w:p>' + rep('<?', N) + '</w:p>',
+  'attribute values with no end in a paragraph': '<w:p>' + rep('<a x="', N) + '</w:p>',
 };
 for (const [name, inner] of Object.entries(HOSTILE)) {
   test(`refuse: hostile xml, ${name}, is read in linear time`, () => {
@@ -173,6 +180,15 @@ test('refuse: an unclosed <w:t> is refused, and a hostile pile of them is refuse
   const buf = miniDocx(rep('<w:p><w:r><w:t>x</w:r></w:p>', N) + '<w:p><w:r><w:t>y</w:t></w:r></w:p>');
   const ms = cpuMs(() => assert.throws(() => loadDocx(buf), /unclosed <w:t>/));
   assert.ok(ms < BUDGET_MS, `${Math.round(ms)} ms for n=${N}`);
+});
+
+test('refuse: a character reference beyond Unicode is a bad file, said plainly', () => {
+  for (const ref of ['&#x110000;', '&#1114112;', `&#${'9'.repeat(400)};`]) {
+    const { file, home } = sandbox(miniDocx(`<w:p>${T(`a${ref}b`)}</w:p>`));
+    refused(file, () => bo.open(file, A), /^Error: bad character reference in word\/document\.xml$/);
+    assert.equal(fs.existsSync(home), false, 'a store was created');
+  }
+  assert.equal(paragraphs(bodyXml(`<w:p>${T('a&#x10FFFF;b')}</w:p>`))[0].text, 'a\u{10FFFF}b', 'the last code point is still read');
 });
 
 // ---------------------------------------------------------------- 4d. encrypted, zip64
@@ -209,7 +225,7 @@ test('refuse: zip64 markers (end record, and per-entry sizes/offset)', () => {
 });
 
 // ---------------------------------------------------------------- 4e. paragraph edits that must be refused
-test('refuse: text box host, tabs-only paragraph, tab/newline in new text; and the allowed neighbours still work', () => {
+test('refuse: text box host, tabs-only paragraph, newline in new text; and the allowed neighbours still work', () => {
   const { file } = sandbox(fixture('special'));
   const doc = bo.open(file, A);
   const host = idOf(doc, file, 'Textbox host');
@@ -219,20 +235,19 @@ test('refuse: text box host, tabs-only paragraph, tab/newline in new text; and t
   // nested text box
   refused(file, rep(host, 'Replacement for the host.'), /paragraph holds a text box: edit refused/);
   refused(file, () => bo.edit(doc, { op: 'delete', chunk: host }, A), /edit would not apply cleanly: refused/);
-  // tabs-only paragraph (regression for the earlier bug): both ways in are refused
-  refused(file, rep(tabsOnly, 'abc'), /edit removes a tab or line break/);
-  refused(file, rep(tabsOnly, '\tabc'), /paragraph holds only tabs or line breaks: edit refused/);
-  refused(file, rep(tabsOnly, 'abc\t'), /paragraph holds only tabs or line breaks: edit refused/);
+  // tabs-only paragraph (regression for the earlier bug): the tab cannot go; words may be written beside it
+  refused(file, rep(tabsOnly, 'abc'), /edit removes a tab \(the paragraph has 1, the new text 0\)/);
   refused(file, rep(tabsOnly, '\t'), /edit changes nothing/);
-  // new text may not carry a tab or newline
-  refused(file, rep(intro, 'Intro\twith a tab'), /new text has a tab or line break/);
-  refused(file, rep(intro, 'Intro\nwith a newline'), /new text has a tab or line break/);
-  refused(file, rep(intro, 'Intro\r\nwith crlf'), /new text has a tab or line break/);
-  refused(file, () => bo.edit(doc, { op: 'insertAfter', chunk: intro, text: 'a\tb' }, A), /new text has a tab or line break/);
-  refused(file, () => bo.edit(doc, { op: 'insertBefore', chunk: intro, text: 'a\nb' }, A), /new text has a tab or line break/);
+  rep(tabsOnly, '\tabc')();
+  rep(tabsOnly, 'xyz\tabc')();
+  assert.ok(paragraphs(docXml(file)).some((p) => p.text === 'xyz\tabc'));
+  // new text may not carry a newline (a tab it may: test/docx.test.js)
+  refused(file, rep(intro, 'Intro\nwith a newline'), /new text has a line break: not in v1/);
+  refused(file, rep(intro, 'Intro\r\nwith crlf'), /new text has a line break/);
+  refused(file, () => bo.edit(doc, { op: 'insertBefore', chunk: intro, text: 'a\nb' }, A), /new text has a line break/);
   // an edit that would delete a tab inside a tab-separated paragraph
   const row = idOf(doc, file, 'Name\tValue');
-  refused(file, rep(row, 'NameValue\tNote'), /edit removes a tab or line break/);
+  refused(file, rep(row, 'NameValue\tNote'), /edit removes a tab \(the paragraph has 2, the new text 1\)/);
   // allowed neighbours: a word change that keeps the tabs, and an edit inside the text box's own paragraph
   bo.edit(doc, { op: 'replace', chunk: row, text: 'Name\tVal\tNote' }, A);
   assert.equal(paragraphs(docXml(file)).find((p) => p.text.startsWith('Name')).text, 'Name\tVal\tNote');
@@ -331,11 +346,14 @@ test('refuse: delete of the only paragraph in a text box, file and ledger unchan
 });
 
 // ---------------------------------------------------------------- 8. the tag safety net (D31)
-test('refuse: an edit whose result is not well nested, though its paragraphs still match, changes nothing', () => {
-  // the reader counts the tags inside these comments, so deleting the first paragraph cuts through them
-  const { file } = sandbox(miniDocx('<w:p><!-- </w:p> --><w:r><w:t>a</w:t></w:r><!-- <w:p> --></w:p>'));
+test('tags inside comments are not tags: the paragraph is read right, and deleting it removes exactly it', () => {
+  const next = '<w:p><w:r><w:t>b</w:t></w:r></w:p>';
+  const { file } = sandbox(miniDocx(`<w:p><!-- </w:p> --><w:r><w:t>a</w:t></w:r><!-- <w:p> --></w:p>${next}`));
   const doc = bo.open(file, A);
-  refused(file, () => bo.edit(doc, { op: 'delete', chunk: doc.ids[0].id }, A), /edit would break the XML tags of word\/document\.xml/);
+  assert.deepEqual(doc.ids.map((x) => x.h), [sha('a'), sha('b')]);
+  bo.edit(doc, { op: 'delete', chunk: doc.ids[0].id }, A);
+  assert.equal(docXml(file), bodyXml(next));
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
 const FOUR_OPS = [{ op: 'replace', text: 'x' }, { op: 'insertAfter', text: 'x' }, { op: 'insertBefore', text: 'x' }, { op: 'delete' }];
@@ -359,6 +377,24 @@ for (const [name, body] of Object.entries(ALREADY_BROKEN)) {
     assert.equal(bo.find(doc, 'b').length, 1);
     bo.cite(doc, id, 'b', A);
     assert.equal(bo.history(file).length, 2);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  });
+}
+
+// broken in a way the tag reader cannot follow: still read and cited as before (D31), never edited
+const UNREADABLE = {
+  'a tag inside an unfinished tag': [`<w:p><mc:Choice <w:br/>${T('a')}</w:p>`, ['\na']],
+  'a comment with no end after the text': [`<w:p>${T('a')}<!-- never</w:p><w:p>${T('b')}</w:p>`, ['a', 'b']],
+  'a tag with no end': [`<w:p>${T('a')}<w:x </w:p><w:p>${T('b')}</w:p>`, ['a', 'b']],
+  'an attribute value with no end': [`<w:p>${T('a')}</w:p><w:p x="1>${T('b')}</w:p>`, ['a', 'b']],
+  'a raw < in an attribute value': ['<w:p><w:r><w:t w:x="a>b<c">hi</w:t></w:r></w:p>', ['b<c">hi']],
+};
+for (const [name, [body, read]] of Object.entries(UNREADABLE)) {
+  test(`refuse: ${name} is read as before, and every edit refused`, () => {
+    const { file } = sandbox(miniDocx(body));
+    const doc = bo.open(file, A);
+    assert.deepEqual(paragraphs(docXml(file)).map((p) => p.text), read);
+    for (const op of FOUR_OPS) refused(file, () => bo.edit(doc, { ...op, chunk: doc.ids[0].id }, A), /broken (tags|markup)/);
     assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
   });
 }
@@ -480,14 +516,17 @@ for (const [name, rec] of Object.entries(REVISIONS)) {
   });
 }
 
-test('Track Changes merely switched on, nothing outstanding: every edit works', () => {
+test('Track Changes merely switched on, nothing outstanding: every edit works, on paragraphs with no change waiting', () => {
   const settings = [{ name: 'word/settings.xml', data: Buffer.from('<w:settings xmlns:w="u"><w:trackRevisions/></w:settings>') }];
-  const { file } = sandbox(miniDocx(`${P(T('hello'))}${P(T('two'))}`, {}, settings));
+  const { file } = sandbox(miniDocx(`${P(T('hello'))}${P(T('two'))}${P(T('three'))}`, {}, settings));
   const doc = bo.open(file, A);
-  bo.edit(doc, { op: 'replace', chunk: doc.ids[0].id, text: 'bye' }, A);
-  bo.edit(doc, { op: 'insertAfter', chunk: doc.ids[0].id, text: 'x' }, A);
-  bo.edit(doc, { op: 'insertBefore', chunk: doc.ids[0].id, text: 'y' }, A);
-  bo.edit(doc, { op: 'delete', chunk: doc.ids[0].id }, A);
+  const [one, two] = doc.ids.map((x) => x.id);
+  bo.edit(doc, { op: 'replace', chunk: one, text: 'bye' }, A);
+  bo.edit(doc, { op: 'insertAfter', chunk: one, text: 'x' }, A);
+  bo.edit(doc, { op: 'insertBefore', chunk: one, text: 'y' }, A);
+  bo.edit(doc, { op: 'delete', chunk: two }, A);
+  assert.deepEqual(texts(file), ['y', 'bye', 'x', '', 'three']);
+  assert.equal((docXml(file).match(/<w:(ins|del) /g) ?? []).length, 8);
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
@@ -671,13 +710,14 @@ for (const [name, mark] of Object.entries(MARKS)) {
   test(`replace: ${name} is never crossed; each side is editable and the new words stay on their side`, () => {
     const inner = `${T('cat')}${mark}${T(' sat')}`;
     assert.equal(paragraphs(bodyXml(P(inner)))[0].text, 'cat sat');
-    for (const next of ['dog stood', 'ca-sat', 'cats sat']) assert.throws(() => inP(inner, next), MARK, next); // the last: inserted at the mark
+    for (const next of ['dogstood', 'ca-sat', 'cats sat']) assert.throws(() => inP(inner, next), MARK, next); // the last: inserted at the mark
     const same = (next, left, right) => assert.equal(inP(inner, next), bodyXml(P(`${T(left)}${mark}${T(right)}`)), next);
     same('dog sat', 'dog', ' sat'); // ends at the mark
     same('ca sat', 'ca', ' sat'); // removed up to the mark
     same('cat-sat', 'cat', '-sat'); // starts at the mark
     same('catsat', 'cat', 'sat');
     same('cat ran', 'cat', ' ran');
+    same('dog stood', 'dog', ' stood'); // two changes, one on each side
     // plain text on one side only: an insertion at the mark goes to that side
     assert.equal(inP(`${mark}${T('sat')}`, 'a sat'), bodyXml(P(`${mark}${T('a sat')}`)));
     assert.equal(inP(`${T('cat')}${mark}`, 'cats'), bodyXml(P(`${T('cats')}${mark}`)));
@@ -687,7 +727,8 @@ for (const [name, mark] of Object.entries(MARKS)) {
 test('replace: a mark between two <w:t> of one run is a mark too', () => {
   const inner = '<w:r><w:t>cat</w:t><w:footnoteReference w:id="2"/><w:t> sat</w:t></w:r>';
   assert.throws(() => inP(inner, 'cats sat'), MARK);
-  assert.throws(() => inP(inner, 'dog stood'), MARK);
+  assert.throws(() => inP(inner, 'dogstood'), MARK);
+  assert.equal(paragraphs(inP(inner, 'dog stood'))[0].text, 'dog stood');
   assert.equal(inP(inner, 'cat ran'), bodyXml(P(inner.replace('<w:t> sat', '<w:t xml:space="preserve"> ran'))));
 });
 
@@ -716,20 +757,19 @@ test('refuse: a form line of check boxes keeps each box beside its own words', (
   const doc = bo.open(file, A);
   const [form, note] = doc.ids.map((x) => x.id);
   const rep = (chunk, text) => () => bo.edit(doc, { op: 'replace', chunk, text }, A);
-  refused(file, rep(form, ' Agree  Disagree'), MARK);
-  refused(file, rep(note, 'dog stood'), MARK);
+  refused(file, rep(form, ' AgreeDisagree'), MARK);
+  refused(file, rep(note, 'dogstood'), MARK);
   refused(file, rep(note, 'cats sat'), MARK);
-  rep(form, ' Agree  No')();
-  rep(form, ' Agree  Disagree')();
-  rep(note, 'dog sat')();
-  assert.equal(docXml(file), bodyXml(`${P(`${CHECKBOX}${T(' Agree ')}${CHECKBOX}${T(' Disagree')}`)}${P(`${T('dog')}${FOOTNOTE}${T(' sat')}`)}`));
+  rep(form, ' Agree  Disagree')(); // both words at once: two changes
+  rep(note, 'dog stood')();
+  assert.equal(docXml(file), bodyXml(`${P(`${CHECKBOX}${T(' Agree ')}${CHECKBOX}${T(' Disagree')}`)}${P(`${T('dog')}${FOOTNOTE}${T(' stood')}`)}`));
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
 // ---------------------------------------------------------------- 12. a non-breaking hyphen is read as "-"
 const NBH = inRun('<w:noBreakHyphen/>');
 
-test('a non-breaking hyphen is read as "-", stays where it is, and cannot be removed or moved', () => {
+test('a non-breaking hyphen is read as "-", stays where it is, and cannot be removed', () => {
   const inner = `${T('the co')}${NBH}${T('op shop')}`;
   const { file } = sandbox(miniDocx(P(inner)));
   const doc = bo.open(file, A);
@@ -739,17 +779,199 @@ test('a non-breaking hyphen is read as "-", stays where it is, and cannot be rem
   assert.equal(bo.find(doc, 'co-op')[0].chunk, id);
   assert.deepEqual(bo.find(doc, 'coop'), []);
   refused(file, rep('the co-op shop'), /edit changes nothing/);
-  for (const text of ['the coop shop', 'the co op shop', 'co-op the shop']) refused(file, rep(text), /removes a tab or line break \(or a non-breaking hyphen\)/);
+  for (const text of ['the coop shop', 'the co op shop']) refused(file, rep(text), /removes a non-breaking hyphen "-" \(the paragraph has 1, the new text 0\)/);
   rep('our co-op shop')();
   rep('our co-op store')();
   assert.equal(docXml(file), bodyXml(P(`${T('our co')}${NBH}${T('op store')}`)));
+  rep('co-op our store')(); // the words around it move, the hyphen element does not
+  assert.equal(docXml(file), bodyXml(P(`${T('co')}${NBH}${T('op our store')}`)));
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
-test('a non-breaking hyphen is ignored in <w:pPr> and in moved-away text, and a paragraph of only hyphens takes no words', () => {
+test('a non-breaking hyphen is ignored in <w:pPr> and in moved-away text, and a paragraph of only hyphens takes words beside one', () => {
   const xml = bodyXml(`<w:p><w:pPr><w:noBreakHyphen/></w:pPr>${T('a')}<w:moveFrom w:id="1">${NBH}</w:moveFrom><w:r><w:noBreakHyphen /></w:r></w:p>${P(NBH)}`);
   const ps = paragraphs(xml);
   assert.deepEqual(ps.map((p) => p.text), ['a-', '-']);
   const only = bodyXml(P(NBH)); // no tracked change here: those refuse every edit
-  assert.throws(() => replaceText(only, paragraphs(only)[0], '-x'), /paragraph holds only tabs or line breaks: edit refused \(non-breaking hyphens count too\)/);
+  const xAfter = '<w:r><w:noBreakHyphen/><w:t xml:space="preserve">x</w:t></w:r>';
+  assert.equal(replaceText(only, paragraphs(only)[0], '-x'), bodyXml(P(xAfter)));
+});
+
+// ---------------------------------------------------------------- 13. delete refuses a paragraph that holds a form piece
+const FORM_PIECE = /paragraph holds a form piece \(a date picker, check box, drop-down, fill-in box or the like\): delete refused, remove it in Word/;
+const FORMTEXT = `${FC('begin', '<w:ffData><w:textInput/></w:ffData>')}${INSTR('FORMTEXT')}${FC('separate')}${T('Ann')}${FC('end')}`;
+const BOXED = (x) => `<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${x}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`;
+const PIECES = {
+  ...Object.fromEntries(Object.entries(FORMS).map(([n, pr]) => [`a content control with ${n}`, SDT(pr, T('val'))])),
+  'an empty date picker': SDT('<w:date/>', ''),
+  'an empty drop-down with no content element': '<w:sdt><w:sdtPr><w:id w:val="3"/><w:dropDownList/></w:sdtPr></w:sdt>',
+  'a form control inside a wrapper control': SDT('<w:richText/>', SDT('<w:date/>', T('May'))),
+  'a form control inside a citation': SDT('<w:citation/>', SDT('<w:date/>', T('May'))),
+  'a form control inside a hyperlink': `<w:hyperlink r:id="r1">${SDT('<w14:checkbox/>', T('x'))}</w:hyperlink>`,
+  'an old-style text field': FORMTEXT,
+  'an old-style check box': CHECKBOX,
+};
+for (const [name, piece] of Object.entries(PIECES)) {
+  test(`refuse: delete of a paragraph that holds ${name}`, () => {
+    const { file } = sandbox(miniDocx(`${P(`${T('Field: ')}${piece}`)}${P(T('tail'))}`));
+    const doc = bo.open(file, A);
+    refused(file, () => bo.edit(doc, { op: 'delete', chunk: doc.ids[0].id }, A), FORM_PIECE);
+    bo.edit(doc, { op: 'delete', chunk: doc.ids[1].id }, A); // the neighbour is free
+  });
+}
+
+test('refuse: delete of a paragraph with a form piece in a text box inside it', () => {
+  for (const piece of [SDT('<w:date/>', T('May')), FORMTEXT]) {
+    const { file } = sandbox(miniDocx(`${P(`${T('host')}${BOXED(P(piece))}`)}${P(T('tail'))}`));
+    const doc = bo.open(file, A);
+    refused(file, () => bo.edit(doc, { op: 'delete', chunk: doc.ids[0].id }, A), FORM_PIECE);
+  }
+});
+
+test('delete: a citation control, an ordinary field and a mere wrapper do not hold a paragraph back', () => {
+  const cite = SDT('<w:id w:val="1"/><w:citation/>', FIELD(T('(Smith 2020)'), 'CITATION Smi20'));
+  const lines = [
+    cite, SDT('<w:citation/><w:lock w:val="sdtLocked"/>', T('x')), FIELD(T('7')), FIELD(T('see'), 'REF a'), FIELD(T('link'), 'HYPERLINK "u"'),
+    '<w:fldSimple w:instr=" PAGE "><w:r><w:t>3</w:t></w:r></w:fldSimple>', SDT('<w:richText/>', T('plain')), '<w:sdt><w:sdtPr/><w:sdtContent/></w:sdt>',
+  ];
+  const { file } = sandbox(miniDocx(`${lines.map((x) => P(`${T('a ')}${x}`)).join('')}${P(T('tail'))}`));
+  const doc = bo.open(file, A);
+  for (const { id } of doc.ids.slice(0, -1)) bo.edit(doc, { op: 'delete', chunk: id }, A);
+  assert.equal(docXml(file), bodyXml(P(T('tail'))));
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+// ---------------------------------------------------------------- 12. move takes plain paragraphs only (D42)
+const PAR = (inner) => `<w:p>${inner}</w:p>`;
+const run = (x) => `<w:r>${x}</w:r>`;
+const move = (op, chunk, anchor) => ({ op, chunk, anchor });
+/** `inner` is the body; the paragraph holding `from` is moved `op` the one holding `to`. Refused with `why`, nothing changed. */
+function noMove(inner, why, { from = 'here', to = 'there', op = 'moveAfter' } = {}) {
+  const { file } = sandbox(miniDocx(inner));
+  const doc = bo.open(file, A);
+  const held = structuredClone(doc);
+  const id = (word) => doc.ids[paragraphs(docXml(file)).findIndex((p) => p.text.includes(word))].id;
+  refused(file, () => bo.edit(doc, move(op, id(from), id(to)), A), why);
+  assert.deepEqual(doc, held, 'the handle changed');
+}
+const tail = `${PAR(T('other'))}${PAR(T('there'))}`;
+// what the paragraph holds besides its words, and the element the refusal names
+const UNMOVABLE = {
+  'a tick box': ['<w:sdt><w:sdtPr><w14:checkbox/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>', 'w:sdt'],
+  'a mere wrapper control': ['<w:sdt><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>', 'w:sdt'],
+  'a form field': [`${FC('begin', '<w:ffData><w:checkBox/></w:ffData>')}${FC('end')}`, 'w:fldChar'],
+  'a whole field': [`${FC('begin')}${run('<w:instrText>PAGE</w:instrText>')}${FC('end')}`, 'w:fldChar'],
+  'a simple field': ['<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>', 'w:fldSimple'],
+  'a picture': [run('<w:drawing><wp:inline/></w:drawing>'), 'w:drawing'],
+  'a w:pict text box': [run('<w:pict><v:shape><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:shape></w:pict>'), 'w:pict'],
+  'a saved-twice piece': [run('<mc:AlternateContent><mc:Choice><w:t>e</w:t></mc:Choice></mc:AlternateContent>'), 'mc:AlternateContent'],
+  'a footnote mark': [run('<w:footnoteReference w:id="2"/>'), 'w:footnoteReference'],
+  'an endnote mark': [run('<w:endnoteReference w:id="2"/>'), 'w:endnoteReference'],
+  'a comment range': ['<w:commentRangeStart w:id="1"/>', 'w:commentRangeStart'],
+  'a comment mark': [run('<w:commentReference w:id="1"/>'), 'w:commentReference'],
+  'an edit permission': ['<w:permStart w:id="1"/>', 'w:permStart'],
+  'a symbol': [run('<w:sym w:font="Wingdings" w:char="F0FE"/>'), 'w:sym'],
+  'a soft hyphen': [run('<w:softHyphen/>'), 'w:softHyphen'],
+  'an equation': ['<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>', 'm:oMath'],
+  'a smart tag': ['<w:smartTag><w:r><w:t>x</w:t></w:r></w:smartTag>', 'w:smartTag'],
+  'an element nobody has heard of': ['<w:whatever/>', 'w:whatever'],
+  'an unknown one inside a run': [run('<x:invented x:a="1"/>'), 'x:invented'],
+  'an unknown one inside a link': ['<w:hyperlink><w:invented></w:invented></w:hyperlink>', 'w:invented'],
+  'a bookmark that ends elsewhere': ['<w:bookmarkStart w:id="1" w:name="a"/>', 'w:bookmarkStart without its end'],
+  'a bookmark that began elsewhere': ['<w:bookmarkEnd w:id="1"/>', 'w:bookmarkEnd without its start'],
+  'two bookmark halves that are not a pair': ['<w:bookmarkStart w:id="1" w:name="a"/><w:bookmarkEnd w:id="2"/>', 'w:bookmarkEnd without its start'],
+  'a bookmark ended before it begins': ['<w:bookmarkEnd w:id="1"/><w:bookmarkStart w:id="1" w:name="a"/>', 'w:bookmarkEnd without its start'],
+};
+for (const [name, [inner, element]] of Object.entries(UNMOVABLE)) {
+  test(`move: a paragraph with ${name} is refused, by name`, () => {
+    for (const op of ['moveAfter', 'moveBefore']) noMove(`${PAR(`${T('here')}${inner}`)}${tail}`, new RegExp(`^Error: move refused: the paragraph holds ${element}: move it in Word$`), { op });
+  });
+}
+
+test('move: a section break in the paragraph properties is refused', () => {
+  for (const sect of ['<w:sectPr/>', '<w:sectPr><w:pgSz w:w="1"/></w:sectPr>']) {
+    noMove(`${PAR(`<w:pPr><w:jc w:val="center"/><w:rPr><w:b/></w:rPr>${sect}</w:pPr>${T('here')}`)}${tail}`, /^Error: move refused: the paragraph holds w:sectPr: move it in Word$/);
+  }
+});
+
+test('move: only paragraphs that stand directly in the body, as the one moved and as the anchor', () => {
+  const OUT = /is not directly in the body of the document \(it is in a table, text box, content control or the like\): move it in Word$/;
+  const wrapped = {
+    'a table cell': (p) => `<w:tbl><w:tr><w:tc>${p}${PAR(T('closing'))}</w:tc></w:tr></w:tbl>`,
+    'a content control around paragraphs': (p) => `<w:sdt><w:sdtContent>${p}</w:sdtContent></w:sdt>`,
+    'custom XML': (p) => `<w:customXml>${p}</w:customXml>`,
+    'a text box': (p) => PAR(`<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${p}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`),
+    'a branch of AlternateContent': (p) => `<mc:AlternateContent><mc:Choice>${p}</mc:Choice></mc:AlternateContent>`,
+  };
+  for (const [name, wrap] of Object.entries(wrapped)) {
+    for (const op of ['moveAfter', 'moveBefore']) {
+      noMove(`${wrap(PAR(T('here')))}${tail}`, new RegExp(`^Error: move refused: the paragraph ${OUT.source}`), { op });
+      noMove(`${PAR(T('here'))}${tail}${wrap(PAR(T('inside')))}`, new RegExp(`^Error: move refused: the anchor ${OUT.source}`), { op, to: 'inside' });
+    }
+  }
+});
+
+test('move: not out of, and not into, a field that spans paragraphs', () => {
+  const toc = `${PAR(`${FC('begin')}${run('<w:instrText>TOC</w:instrText>')}${FC('separate')}${T('entry 1')}`)}${PAR(T('entry 2'))}${PAR(`${T('entry 3')}${FC('end')}`)}`;
+  const doc = `${PAR(T('here'))}${toc}${PAR(T('there'))}`;
+  const OUT = /^Error: move refused: the paragraph is part of a field that spans paragraphs: move it in Word$/;
+  const IN = /^Error: move refused: the paragraph would land inside a field that spans paragraphs: move it in Word$/;
+  noMove(doc, OUT, { from: 'entry 2' }); // plain words, but part of the field
+  noMove(doc, /holds w:fldChar: move it in Word$/, { from: 'entry 1' });
+  for (const [op, to] of [['moveAfter', 'entry 1'], ['moveBefore', 'entry 2'], ['moveAfter', 'entry 2'], ['moveBefore', 'entry 3']]) noMove(doc, IN, { op, to });
+  // right before the field and right after it are outside it
+  const { file } = sandbox(miniDocx(doc));
+  const d = bo.open(file, A);
+  const ids = d.ids.map((x) => x.id);
+  bo.edit(d, [move('moveAfter', ids[0], ids[3]), move('moveBefore', ids[0], ids[1])], A);
+  assert.deepEqual(d.ids.map((x) => x.id), ids);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('move: tracked changes, a paragraph saved twice and a macro file refuse it, as they refuse every edit', () => {
+  noMove(`${PAR(T('here'))}${tail}${PAR('<w:ins w:id="1"><w:r><w:t>new</w:t></w:r></w:ins>')}`, /tracked changes/);
+  const box = (p) => `<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${p}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`;
+  const twice = PAR(`<mc:AlternateContent><mc:Choice>${box(PAR(T('twin')))}</mc:Choice><mc:Fallback>${box(PAR(T('twin')))}</mc:Fallback></mc:AlternateContent>`);
+  noMove(`${PAR(T('here'))}${tail}${twice}`, /saved twice/, { from: 'twin' });
+  noMove(`${PAR(T('here'))}${tail}${twice}`, /saved twice/, { to: 'twin' });
+});
+
+test('move: the look before a forbidden element does not hide it', () => {
+  const looks = ['<w:pPr><w:pStyle w:val="a"/><w:tabs><w:tab w:val="left" w:pos="1"/></w:tabs><w:rPr><w:b/></w:rPr></w:pPr>', '<w:pPr/>', ''];
+  for (const pPr of looks) {
+    for (const [inner, element] of [UNMOVABLE['a tick box'], UNMOVABLE['an element nobody has heard of'], UNMOVABLE['a picture']]) {
+      noMove(`${PAR(`${pPr}${run(`<w:rPr><w:i/></w:rPr><w:t>here</w:t>`)}${inner}`)}${tail}`, new RegExp(`holds ${element}: move it in Word$`));
+    }
+  }
+});
+
+const TBL = (word) => `<w:tbl><w:tr><w:tc>${PAR(T(word))}</w:tc></w:tr></w:tbl>`;
+const UNSEEN = ' <w:bookmarkStart w:id="7" w:name="t"/>\n <w:proofErr w:type="spellStart"/><w:bookmarkEnd w:id="7"/> ';
+
+test('move: not the only paragraph between two tables, and not the last one after a table', () => {
+  const APART = /^Error: move refused: the paragraph keeps two tables apart: move it in Word$/;
+  const LAST = /^Error: move refused: the paragraph is the last paragraph after a table: move it in Word$/;
+  for (const gap of ['', ' \n ', UNSEEN, '<!-- c -->']) {
+    noMove(`${PAR(T('there'))}${TBL('a')}${gap}${PAR(T('solo'))}${gap}${TBL('b')}${PAR(T('end'))}`, APART, { from: 'solo' });
+    for (const close of ['', '<w:sectPr/>', '<w:sectPr><w:pgSz w:w="1"/></w:sectPr>']) {
+      noMove(`${PAR(T('there'))}${TBL('a')}${gap}${PAR(T('solo'))}${gap}${close}`, LAST, { op: 'moveBefore', from: 'solo' });
+    }
+  }
+});
+
+test('move: beside one table only, or with another paragraph still there, it moves', () => {
+  for (const [name, body] of Object.entries({
+    'before a table': `${PAR(T('there'))}${PAR(T('here'))}${TBL('a')}${PAR(T('end'))}`,
+    'after a table': `${PAR(T('there'))}${TBL('a')}${PAR(T('here'))}${PAR(T('end'))}<w:sectPr/>`,
+    'another before it': `${PAR(T('there'))}${TBL('a')}${PAR(T('other'))}${PAR(T('here'))}${TBL('b')}${PAR(T('end'))}`,
+    'another after it': `${PAR(T('there'))}${TBL('a')}${PAR(T('here'))}${PAR(T('other'))}${TBL('b')}${PAR(T('end'))}`,
+    'last, no table': `${PAR(T('there'))}${PAR(T('x'))}${PAR(T('here'))}<w:sectPr/>`,
+  })) {
+    const { file } = sandbox(miniDocx(body));
+    const d = bo.open(file, A);
+    const id = (word) => d.ids[paragraphs(docXml(file)).findIndex((p) => p.text === word)].id;
+    bo.edit(d, move('moveBefore', id('here'), id('there')), A);
+    assert.equal(paragraphs(docXml(file))[0].text, 'here', name);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] }, name);
+  }
 });

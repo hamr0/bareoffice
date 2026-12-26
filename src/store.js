@@ -9,18 +9,35 @@ import path from 'node:path';
 import { sha } from './merkle.js';
 import { storeHome, toSlash } from './guard.js';
 
+/** The version of bareoffice that is running: every `open` line carries it (D43). package.json is read here only. */
+export const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
+/** What `history` counts, in the order it is printed, with the words for one and for more. One edit is one op of `edit`. */
+export const KINDS = { edits: ['edit', 'edits'], opens: ['open', 'opens'], quotes: ['quote', 'quotes'], outsideChanges: ['outside change', 'outside changes'] };
+/** Which of KINDS a ledger line's op is. */
+export const KIND = new Map([...['replace', 'insertAfter', 'insertBefore', 'delete', 'moveAfter', 'moveBefore'].map((op) => /** @type {[string, string]} */ ([op, 'edits'])), ['open', 'opens'], ['cite', 'quotes'], ['outside', 'outsideChanges']]);
+
+const RENAME_WAIT_MS = 1000; // one wait for all the saves of one `edit`, from the first refused one. The write lock is held meanwhile: keep it below LOCK_WAIT_MS
+
 /**
  * Write a file atomically: temp file next to it, then rename. A failure leaves no temp file behind.
  * The temp name is fixed, so open() can remove one a hard kill left behind.
  * @param {string} p
  * @param {string|Buffer} data
- * @param {number} [mode]
+ * @param {number} mode
+ * @param {{end: number, check: () => void}} retry `end`: when to give up (0 until the first refusal); `check` throws if `p` must no longer be replaced
  */
-export function writeAtomic(p, data, mode = 0o644) {
+export function writeAtomic(p, data, mode, retry) {
   const tmp = tempName(p);
   try {
     fs.writeFileSync(tmp, data, { mode });
-    fs.renameSync(tmp, p);
+    // Windows refuses to replace a file that another process (a reader, a virus scanner) has open for a moment.
+    // That process may be saving it, so it is checked again before each new try.
+    for (;; sleep10(), retry.check()) {
+      try { fs.renameSync(tmp, p); return; } catch (e) {
+        if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(/** @type {any} */ (e).code) || Date.now() >= (retry.end ||= Date.now() + RENAME_WAIT_MS)) throw e;
+      }
+    }
   } catch (e) {
     fs.rmSync(tmp, { force: true });
     throw e;
@@ -152,6 +169,14 @@ function staleLock(lock) {
   } catch { return false; } // gone already: the next create attempt will tell
 }
 
+/** @type {(() => void)|null} */ let gate = null;
+/**
+ * Not public API. `fn` runs before every write of this thread, all of which go through withLock, and may throw to stop it:
+ * how the MCP worker makes sure a call that was stopped never writes (D40).
+ * @param {() => void} fn
+ */
+export function setWriteGate(fn) { gate = fn; }
+
 /**
  * Run `fn` holding the ledger's exclusive write lock, `<ledger>.lock`, created with O_EXCL and holding our pid.
  * Two processes that opened the same document cannot both pass checkTail and append the same seq. A lock left by a
@@ -162,6 +187,7 @@ function staleLock(lock) {
  * @returns {T}
  */
 export function withLock(p, fn) {
+  gate?.(); // before anything is made: not the folder, not the lock file
   const lock = `${p}.lock`;
   fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
   const end = Date.now() + LOCK_WAIT_MS;
@@ -228,6 +254,7 @@ export function appendLine(p, line) {
     file_after: line.fileAfter,
     ...(line.quoteHash ? { quote_hash: line.quoteHash } : {}),
     ...(line.anchor ? { anchor: line.anchor } : {}),
+    ...(line.op === 'open' ? { version: VERSION } : {}),
     ...line.first,
   };
   const sig = `ed25519:${sign(null, Buffer.from(canon(signed)), signingKey()).toString('base64')}`;

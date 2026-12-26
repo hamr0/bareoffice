@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import * as bo from '../src/index.js';
-import { A, sandbox, docXml, logPath, logLines, filesUnder, fixture, refused, skipRoot, snap } from './helpers.js';
+import { A, sandbox, docXml, logPath, logLines, filesUnder, fixture, refused, skipRoot, snap, sha, miniDocx } from './helpers.js';
 import { paragraphs } from '../src/docx.js';
 import { writeAtomic } from '../src/store.js';
 
@@ -61,6 +61,26 @@ test('crash 2: the log line is written but the file cannot be replaced: flagged 
   assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
 });
 
+test('crash 2b: a move logged but never written: flagged by verify, healed by the next open, the file as it was', skipRoot, () => {
+  const { dir, file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const fileBefore = fs.readFileSync(file);
+  const ids = doc.ids.map((x) => x.id);
+  locked(dir, 0o555, 0o755, () => assert.throws(() => bo.edit(doc, { op: 'moveAfter', chunk: ids[3], anchor: ids[6] }, A), /edit is logged but the file could not be written/));
+  assert.deepEqual(fs.readFileSync(file), fileBefore);
+  assert.deepEqual(doc.ids.map((x) => x.id), ids, 'the handle kept its order');
+  assert.ok(bo.verify(file).problems.some((p) => /file on disk differs/.test(p)));
+  const again = bo.open(file, A);
+  assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'moveAfter', 'outside', 'open']);
+  assert.deepEqual(again.ids.map((x) => x.h), doc.ids.map((x) => x.h), 'the old order is back');
+  // the put-back is an outside change like any other: it has no move in it, so the paragraph that had moved gets a new ID
+  assert.deepEqual(again.ids.map((x) => x.id).filter((_, k) => k !== 3), ids.filter((_, k) => k !== 3));
+  assert.notEqual(again.ids[3].id, ids[3]);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  bo.edit(again, { op: 'moveAfter', chunk: again.ids[3].id, anchor: ids[6] }, A);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
 test('crash 3: a hard kill in the middle of the atomic file write leaves a temp file: the next open removes it and the doc is fine', () => {
   const { dir, file } = sandbox(fixture('fixture'));
   const doc = bo.open(file, A);
@@ -76,7 +96,7 @@ test('crash 3b: an atomic write that fails at the rename (temp already written) 
   const { dir } = sandbox(fixture('fixture'));
   const target = path.join(dir, 'target');
   fs.mkdirSync(path.join(target, 'inside'), { recursive: true }); // a rename onto a non-empty directory fails
-  assert.throws(() => writeAtomic(target, 'data'));
+  assert.throws(() => writeAtomic(target, 'data', 0o644, { end: 0, check() {} })); // on Windows this is one of the errors that is tried again
   assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'target']);
 });
 
@@ -178,6 +198,15 @@ test('tamper: a ledger line from the middle removed is not a crash: open refuses
 // ---- the write lock (<ledger>.lock): two processes that both opened the same doc must never fork the chain
 const lockOf = (file) => `${logPath(file)}.lock`;
 const SRC = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'index.js')).href;
+/** Wait until `ready()`, but fail, not hang, when the child that was to make it so has ended (`done` is its result). */
+async function until(ready, done) {
+  let ended;
+  done.then((r) => { ended = r; });
+  while (!ready()) {
+    assert.equal(ended, undefined, `the child ended before it was ready: ${JSON.stringify(ended)}`);
+    await new Promise((r) => setTimeout(r, 2));
+  }
+}
 /** A child process: open `file`, say ready, wait for the go file, then edit chunk `k`. Prints one JSON line {ok} or {err}. */
 const CHILD = `
 import fs from 'node:fs';
@@ -199,7 +228,7 @@ async function race(dir, file) {
     c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
     return { ready, done: new Promise((r) => c.on('close', () => r(out.trim() ? JSON.parse(out) : { err: `child died: ${err}` }))) };
   });
-  while (!kids.every((c) => fs.existsSync(c.ready))) await new Promise((r) => setTimeout(r, 5));
+  await Promise.all(kids.map((c) => until(() => fs.existsSync(c.ready), c.done)));
   fs.writeFileSync(go, '');
   return Promise.all(kids.map((c) => c.done));
 }
@@ -279,7 +308,7 @@ async function slowWriter(dir, file, ms = 800) {
   let out = ''; let err = '';
   c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
   const done = new Promise((r) => c.on('close', () => r(out.trim() ? JSON.parse(out) : { err: `child died: ${err}` })));
-  while (!fs.existsSync(ready)) await new Promise((r) => setTimeout(r, 2));
+  await until(() => fs.existsSync(ready), done);
   return { done };
 }
 const TRIALS = Number(process.env.LOCK_TRIALS ?? 6);
@@ -397,10 +426,334 @@ test('lock 8: two processes open a brand-new document at once: exactly one first
       c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
       return { ready, done: new Promise((r) => c.on('close', () => r(out.trim() ? JSON.parse(out) : { err: `child died: ${err}` }))) };
     });
-    while (!kids.every((c) => fs.existsSync(c.ready))) await new Promise((r) => setTimeout(r, 5));
+      await Promise.all(kids.map((c) => until(() => fs.existsSync(c.ready), c.done)));
     fs.writeFileSync(go, '');
     assert.deepEqual(await Promise.all(kids.map((c) => c.done)), [{ ok: true }, { ok: true }], `trial ${t}`);
     assert.deepEqual(logLines(file).map((l) => [l.seq, l.op]), [[0, 'open'], [1, 'open']], `trial ${t}: one seq 0, then the second open`);
     assert.deepEqual(bo.verify(file), { ok: true, problems: [] }, `trial ${t}`);
   }
+});
+
+// ---- a list of edits stopped in the middle: the first k are written, the ledger is at most one line ahead
+const five = (doc) => [3, 4, 5, 6, 7].map((k) => ({ op: 'replace', chunk: doc.ids[k].id, text: `list edit ${k}` }));
+const written = (file) => [3, 4, 5, 6, 7].map((k) => hasText(file, `list edit ${k}`));
+/** Run `fn` with `after(n)` called round the n-th atomic write (1-based): `after` gets the real rename to call, or not. */
+function onRename(at, fn) {
+  const rename = fs.renameSync;
+  let n = 0;
+  fs.renameSync = (a, b) => at((n += 1), () => rename(a, b));
+  try { return fn(); } finally { fs.renameSync = rename; }
+}
+
+test('list 1: another program changes the file between two writes: its change survives, the error says how many were written', () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const theirs = miniDocx('<w:p><w:r><w:t>written by another program</w:t></w:r></w:p>');
+  onRename((n, go) => { go(); if (n === 2) fs.writeFileSync(file, theirs); }, () => {
+    assert.throws(() => bo.edit(doc, five(doc), A), /^Error: 2 of 5 edits were written, the rest were not: file changed since open: open it again$/);
+  });
+  assert.deepEqual(fs.readFileSync(file), theirs, 'their change is not overwritten');
+  assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'replace', 'replace'], 'no line for an edit that was not written');
+  assert.equal(`sha256:${doc.fileHash}`, logLines(file).at(-1).file_after, 'the handle holds what was written');
+  bo.open(file, A);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('list 2: a change made while the edits are being checked is seen before the first line: nothing is written', () => {
+  const { file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const log = fs.readFileSync(logPath(file));
+  const theirs = miniDocx('<w:p><w:r><w:t>written by another program</w:t></w:r></w:p>');
+  const read = fs.readFileSync;
+  let fired = false;
+  fs.readFileSync = (f, ...r) => { const out = read(f, ...r); if (!fired && f === file) { fired = true; fs.writeFileSync(file, theirs); } return out; };
+  try { assert.throws(() => bo.edit(doc, five(doc), A), /^Error: file changed since open: open it again$/); } finally { fs.readFileSync = read; }
+  assert.deepEqual(fs.readFileSync(file), theirs);
+  assert.deepEqual(fs.readFileSync(logPath(file)), log);
+});
+
+test('list 3: the file write fails at edit k: the error says so, the handle matches the file, open and verify are sound', () => {
+  for (const k of [1, 3, 5]) {
+    const { dir, file } = sandbox(fixture('fixture'));
+    const doc = bo.open(file, A);
+    const at = k === 1 ? '^Error: ' : `^Error: ${k - 1} of 5 edits were written, the rest were not: `;
+    onRename((n, go) => { if (n === k) throw new Error('disk full'); go(); }, () => {
+      assert.throws(() => bo.edit(doc, five(doc), A), new RegExp(`${at}edit is logged but the file could not be written \\(disk full\\): open the file again$`));
+    });
+    assert.deepEqual(written(file), [3, 4, 5, 6, 7].map((_, i) => i < k - 1), `k=${k}`);
+    assert.equal(logLines(file).length, 1 + k, 'one line ahead of the file');
+    assert.equal(`sha256:${doc.fileHash}`, `sha256:${sha(fs.readFileSync(file))}`);
+    assert.deepEqual(bo.read(doc).map((x) => x.text), paragraphs(docXml(file)).map((p) => p.text), 'the handle still reads what is on disk');
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store'], 'no temp file');
+    const again = bo.open(file, A);
+    assert.deepEqual(again.ids, doc.ids);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  }
+});
+
+/** A child that opens `file`, edits five chunks in one list, and dies by SIGKILL at the `k`-th file write, before or after its rename. */
+const KILLED = `
+import fs from 'node:fs';
+const bo = await import(process.argv[1]);
+const [, , file, k, when] = process.argv;
+const doc = bo.open(file, { actor: 'agent:child' });
+const rename = fs.renameSync;
+let n = 0;
+fs.renameSync = (a, b) => {
+  n += 1;
+  if (n < Number(k)) return rename(a, b);
+  if (when === 'after') rename(a, b);
+  process.kill(process.pid, 'SIGKILL');
+  // the signal can take effect a little later, so this thread goes no further; bounded, so that it cannot hang
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
+  throw new Error('the kill did not end the process');
+};
+bo.edit(doc, [3, 4, 5, 6, 7].map((i) => ({ op: 'replace', chunk: doc.ids[i].id, text: 'list edit ' + i })), { actor: 'agent:child' });
+`;
+
+test('list 4: a kill in the middle of a list leaves a sound document with the first edits; open and verify are sound', async () => {
+  for (const [k, when] of [[1, 'before'], [3, 'before'], [3, 'after'], [5, 'before']]) {
+    const { dir, file } = sandbox(fixture('fixture'));
+    const child = spawn(process.execPath, ['--input-type=module', '-e', KILLED, SRC, file, String(k), when], { env: process.env });
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    const end = await new Promise((r) => child.on('close', (code, signal) => r([code, signal])));
+    // silent: on Windows a kill shows as exit code 1, as an uncaught error does, and only an error writes here
+    assert.equal(err, '', `${k} ${when}`);
+    assert.deepEqual(end, process.platform === 'win32' ? [1, null] : [null, 'SIGKILL'], `${k} ${when}`);
+    const done = when === 'after' ? k : k - 1;
+    assert.deepEqual(written(file), [3, 4, 5, 6, 7].map((_, i) => i < done), `${k} ${when}`);
+    assert.equal(logLines(file).filter((l) => l.op === 'replace').length, k);
+    bo.open(file, A); // takes over the dead child's lock and removes its temp file
+    assert.deepEqual(logLines(file).map((l) => l.op), ['open', ...Array(k).fill('replace'), ...(when === 'before' ? ['outside'] : []), 'open']);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store']);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  }
+});
+
+// ---- the save on Windows: a file that another process has open cannot be replaced for that moment
+/** Run `fn` with the platform reading `platform` and renames refused with `code`: the first `times` of them, or those for which `times(try)` is true; says how the tries went. */
+function renameRefused(platform, code, times, fn) {
+  const rename = fs.renameSync;
+  const actual = Object.getOwnPropertyDescriptor(process, 'platform');
+  const seen = { tries: 0, first: 0 };
+  fs.renameSync = (a, b) => {
+    seen.tries += 1;
+    seen.first ||= Date.now();
+    if (typeof times === 'function' ? times(seen.tries) : seen.tries <= times) throw Object.assign(new Error(`${code}: refused, rename '${a}' -> '${b}'`), { code });
+    return rename(a, b);
+  };
+  Object.defineProperty(process, 'platform', { ...actual, value: platform });
+  try { fn(); } finally { fs.renameSync = rename; Object.defineProperty(process, 'platform', actual); }
+  return seen;
+}
+const change = (doc) => bo.edit(doc, { op: 'replace', chunk: doc.ids[3].id, text: TEXT }, A);
+
+test('rename 1: on Windows a save refused for a moment is tried again and lands: one line, no temp file', () => {
+  for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
+    const { dir, file } = sandbox(fixture('fixture'));
+    const doc = bo.open(file, A);
+    const { tries } = renameRefused('win32', code, 3, () => change(doc));
+    assert.equal(tries, 4, code);
+    assert.ok(hasText(file, TEXT), code);
+    assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'replace'], code);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store'], code);
+    assert.equal(fs.existsSync(lockOf(file)), false, code);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] }, code);
+  }
+});
+
+test('rename 2: on Windows a save refused for good fails after about 1 s with the same error; no temp file or lock; open heals', () => {
+  const { dir, file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const before = fs.readFileSync(file);
+  const t0 = Date.now();
+  const { tries, first } = renameRefused('win32', 'EPERM', Infinity, () => assert.throws(() => change(doc),
+    /^Error: edit is logged but the file could not be written \(EPERM: refused, rename .*\): open the file again$/));
+  const end = Date.now();
+  // at least 1 s, counted from before the edit; under 2 s, counted from the first try, so that working the edit out is not in it
+  assert.ok(tries > 1 && end - t0 >= 1000 && end - first < 2000, `${tries} tries in ${end - first} ms, ${end - t0} ms in all`);
+  assert.deepEqual(fs.readFileSync(file), before);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store']);
+  assert.equal(fs.existsSync(lockOf(file)), false);
+  assert.equal(bo.verify(file).ok, false);
+  bo.open(file, A);
+  assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'replace', 'outside', 'open']);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('rename 3: the save is tried exactly once on another system, and on Windows for another error', () => {
+  // another system is faked only where the real one is not Windows: there, a path cannot be resolved under it (EINVAL)
+  const others = process.platform === 'win32' ? [] : [['linux', 'EPERM'], ['darwin', 'EACCES'], ['linux', 'EBUSY']];
+  for (const [platform, code] of [...others, ['win32', 'ENOSPC']]) {
+    const { dir, file } = sandbox(fixture('fixture'));
+    const doc = bo.open(file, A);
+    const { tries } = renameRefused(platform, code, Infinity, () => assert.throws(() => change(doc), new RegExp(`could not be written \\(${code}: `)));
+    assert.equal(tries, 1, `${platform} ${code}`);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store']);
+  }
+});
+
+/** A child that holds `file` open for reading for 300 ms from the moment `ready` exists. */
+const HOLDS = `
+import fs from 'node:fs';
+const [, file, ready] = process.argv;
+const fd = fs.openSync(file, 'r');
+fs.writeFileSync(ready, '');
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+fs.closeSync(fd);
+`;
+// On Linux this passes without the retry too (an open file can be replaced there): its proof can only come from Windows.
+test('rename 4: a save while another process has the document open for reading succeeds', async () => {
+  const { dir, file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const ready = path.join(dir, 'ready');
+  const child = spawn(process.execPath, ['--input-type=module', '-e', HOLDS, file, ready], { stdio: 'ignore' });
+  const done = new Promise((r) => child.on('close', r));
+  await until(() => fs.existsSync(ready), done);
+  change(doc);
+  assert.equal(await done, 0);
+  assert.ok(hasText(file, TEXT));
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('rename 5: on Windows another program saves during the wait: its save stays, the edit is refused; open logs it', () => {
+  const { dir, file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const theirs = miniDocx('<w:p><w:r><w:t>written by another program</w:t></w:r></w:p>');
+  const during = (n) => { if (n === 2) fs.writeFileSync(file, theirs); return n <= 3; };
+  const { tries } = renameRefused('win32', 'EPERM', during, () => assert.throws(() => change(doc),
+    /^Error: edit is logged but the file could not be written \(file changed since open: open it again\): open the file again$/));
+  assert.equal(tries, 2, 'no try after the change was seen');
+  assert.deepEqual(fs.readFileSync(file), theirs, 'their save is not overwritten');
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store'], 'no temp file');
+  assert.equal(fs.existsSync(lockOf(file)), false);
+  bo.open(file, A);
+  assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'replace', 'outside', 'open']);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('rename 6: on Windows a list whose saves are each refused for a while waits about 1 s in all, not 1 s a save', () => {
+  const { dir, file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  let since = 0; // each save is refused for its first 300 ms: five of them need 1.5 s, more than the one wait there is
+  const eachForAWhile = () => { since ||= Date.now(); if (Date.now() - since < 300) return true; since = 0; return false; };
+  let error;
+  const { first } = renameRefused('win32', 'EPERM', eachForAWhile, () => assert.throws(() => bo.edit(doc, five(doc), A), (e) => { error = e.message; return true; }));
+  const ms = Date.now() - first;
+  assert.ok(ms >= 1000 && ms < 2000, `${ms} ms from the first refusal (another writer waits 2 s)`);
+  const said = /^([1-4]) of 5 edits were written, the rest were not: edit is logged but the file could not be written \(EPERM: refused, rename .*\): open the file again$/.exec(error);
+  assert.ok(said, error);
+  const k = Number(said[1]);
+  assert.deepEqual(written(file), [3, 4, 5, 6, 7].map((_, i) => i < k), `${k} written`);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['doc.docx', 'store'], 'no temp file');
+  assert.equal(fs.existsSync(lockOf(file)), false);
+  bo.open(file, A);
+  assert.deepEqual(logLines(file).map((l) => l.op), ['open', ...Array(k + 1).fill('replace'), 'outside', 'open']);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+/** A child that holds `file` open for writing until a save of ours has been refused (`refused` exists), then saves `theirs` through that handle. */
+const SAVES = `
+import fs from 'node:fs';
+const [, file, theirs, ready, refused] = process.argv;
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const bytes = fs.readFileSync(theirs);
+const fd = fs.openSync(file, 'r+');
+fs.writeFileSync(ready, '');
+for (const end = Date.now() + 20000; !fs.existsSync(refused); sleep(2)) if (Date.now() > end) process.exit(1);
+fs.ftruncateSync(fd, 0);
+fs.writeSync(fd, bytes, 0, bytes.length, 0);
+sleep(100); // still open: a rename tried now is refused, so this save is there to be seen before one can land
+fs.closeSync(fd);
+`;
+const onlyWindows = { skip: process.platform !== 'win32' && 'only Windows refuses to replace a file that another process has open' };
+test('rename 7: another process saves through its open handle while our save is refused: its save stays', onlyWindows, async () => {
+  const { dir, file } = sandbox(fixture('fixture'));
+  const doc = bo.open(file, A);
+  const [theirs, ready, refused] = ['theirs', 'ready', 'refused'].map((n) => path.join(dir, n));
+  const bytes = miniDocx('<w:p><w:r><w:t>written by another program</w:t></w:r></w:p>');
+  fs.writeFileSync(theirs, bytes);
+  const child = spawn(process.execPath, ['--input-type=module', '-e', SAVES, file, theirs, ready, refused], { stdio: 'ignore' });
+  const done = new Promise((r) => child.on('close', r));
+  await until(() => fs.existsSync(ready), done);
+  const rename = fs.renameSync;
+  let refusals = 0; let error = 'the edit did not throw';
+  fs.renameSync = (a, b) => { try { return rename(a, b); } catch (e) { refusals += 1; fs.writeFileSync(refused, ''); throw e; } }; // only counts: nothing is faked
+  try { change(doc); } catch (e) { error = e.message; } finally { fs.renameSync = rename; fs.writeFileSync(refused, ''); }
+  assert.equal(await done, 0);
+  assert.ok(refusals >= 1, 'the rename was never refused: the case was not hit');
+  assert.deepEqual(fs.readFileSync(file), bytes, 'their save is not overwritten');
+  assert.equal(error, 'edit is logged but the file could not be written (file changed since open: open it again): open the file again');
+  bo.open(file, A);
+  assert.deepEqual(logLines(file).map((l) => l.op), ['open', 'replace', 'outside', 'open']);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+// ---- the lock is held only while writing: a list is worked out before it, and checked again under it
+/** A child that opens `file` and edits three chunks, but stops right after `edit` has read the file (a stand-in for a long list being worked out) until `go` exists. */
+const PAUSED = `
+import fs from 'node:fs';
+const bo = await import(process.argv[1]);
+const [, , file, ready, go] = process.argv;
+const doc = bo.open(file, { actor: 'agent:child' });
+const read = fs.readFileSync;
+let paused = false;
+fs.readFileSync = (f, ...r) => {
+  const out = read(f, ...r);
+  if (!paused && f === doc.path) {
+    paused = true;
+    fs.writeFileSync(ready, '');
+    for (const end = Date.now() + 20000; !fs.existsSync(go) && Date.now() < end;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+  return out;
+};
+try { bo.edit(doc, [3, 4, 5].map((i) => ({ op: 'replace', chunk: doc.ids[i].id, text: 'list edit ' + i })), { actor: 'agent:child' }); console.log(JSON.stringify({ ok: true })); }
+catch (e) { console.log(JSON.stringify({ err: e.message })); }
+`;
+/** Run `meanwhile` while the child is between reading the file and writing; resolves with the child's result. */
+async function whileWorkedOut(dir, file, meanwhile) {
+  const ready = path.join(dir, 'paused');
+  const go = path.join(dir, 'go');
+  const c = spawn(process.execPath, ['--input-type=module', '-e', PAUSED, SRC, file, ready, go], { env: process.env });
+  let out = ''; let err = '';
+  c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
+  const done = new Promise((r) => c.on('close', () => r(out.trim() ? JSON.parse(out) : { err: `child died: ${err}` })));
+  await until(() => fs.existsSync(ready), done);
+  try { meanwhile(); } finally { fs.writeFileSync(go, ''); }
+  return done;
+}
+
+test('plan 1: a list being worked out holds no lock: another process opens, cites and verifies, and the list is then written after its lines', async () => {
+  const { dir, file } = sandbox(fixture('fixture'));
+  bo.open(file, A);
+  const res = await whileWorkedOut(dir, file, () => {
+    assert.equal(fs.existsSync(lockOf(file)), false, 'no lock while the list is worked out');
+    const doc = bo.open(file, A);
+    bo.cite(doc, doc.ids[0].id, 'Fixture', A);
+    assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+  });
+  assert.deepEqual(res, { ok: true }, 'an open and a cite change neither the file nor the root');
+  assert.deepEqual(logLines(file).map((l) => [l.seq, l.op]), [[0, 'open'], [1, 'open'], [2, 'open'], [3, 'cite'], [4, 'replace'], [5, 'replace'], [6, 'replace']]);
+  assert.deepEqual(bo.verify(file), { ok: true, problems: [] });
+});
+
+test('plan 2: a file or ledger changed while the list is worked out refuses the list: nothing is written, nothing is overwritten', async () => {
+  const theirs = miniDocx('<w:p><w:r><w:t>written by another program</w:t></w:r></w:p>');
+  const replace = (file) => { const doc = bo.open(file, A); bo.edit(doc, { op: 'replace', chunk: doc.ids[4].id, text: 'their edit' }, A); };
+  const cases = [
+    ['another bareoffice writer edits', replace, /^file changed since open/],
+    ['another program writes the file', (file) => fs.writeFileSync(file, theirs), /^file changed since open/],
+    // the file is as it was, only the ledger is ahead: a writer that stopped between its line and its file
+    ['another writer logs and never writes the file', (file) => onRename((n, go) => { throw new Error('disk full'); }, () => assert.throws(() => replace(file), /could not be written/)), /^ledger moved on/],
+  ];
+  await Promise.all(cases.map(async ([name, meanwhile, why]) => {
+    const { dir, file, home } = sandbox(fixture('fixture'));
+    bo.open(file, A);
+    let after;
+    const res = await whileWorkedOut(dir, file, () => { process.env.BAREOFFICE_HOME = home; meanwhile(file); after = snap(file); });
+    process.env.BAREOFFICE_HOME = home;
+    assert.match(res.err ?? 'written', why, name);
+    assert.deepEqual(snap(file), after, `${name}: nothing written after theirs`);
+  }));
 });
